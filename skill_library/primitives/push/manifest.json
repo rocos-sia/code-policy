@@ -1,0 +1,21 @@
+{
+  "skill_name": "push",
+  "version": "1.0",
+  "category": "primitive",
+  "description": "Closed-finger planar push to slide an object along a given XY direction (e.g. away from a wall or obstacle).",
+  "preconditions": {
+    "requires_push_start_clear": true
+  },
+  "postconditions": [
+    "object_displaced"
+  ],
+  "metrics": {
+    "simulation_success_rate": 0.0,
+    "real_success_rate": null,
+    "total_trials": 0
+  },
+  "lineage": {
+    "parent": null,
+    "notes": "Seed primitive for non-prehensile repositioning"
+  }
+}

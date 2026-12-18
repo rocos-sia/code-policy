@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "franka-gpt"
+version = "0.1.0"
+description = "Environment-Grounded Recursive Self-Improvement for Robotic Manipulation"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "mujoco>=3.0",
+    "trimesh",
+    "openai",
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["franka_rsi*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "third_party/ultra-lavira-code"]

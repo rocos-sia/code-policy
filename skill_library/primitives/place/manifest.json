@@ -1,0 +1,22 @@
+{
+  "skill_name": "place",
+  "version": "1.0",
+  "category": "primitive",
+  "description": "Transit above target XY, lower gently, open gripper, and retreat.",
+  "preconditions": {
+    "gripper_holding": true
+  },
+  "postconditions": [
+    "object_placed",
+    "gripper_open"
+  ],
+  "metrics": {
+    "simulation_success_rate": 0.0,
+    "real_success_rate": null,
+    "total_trials": 0
+  },
+  "lineage": {
+    "parent": null,
+    "notes": "Seed primitive for tabletop placement"
+  }
+}

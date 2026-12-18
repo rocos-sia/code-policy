@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.pytest_cache/
+.env
+datasets/episodes/
+datasets/real2sim_captures/
+logs/
+*.so
+skill_library/skill_registry.db
+third_party/ultra-lavira-code/
+third_party/pin_ik/
+third_party/mujoco_menagerie/

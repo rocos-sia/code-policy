@@ -1,0 +1,23 @@
+{
+  "skill_name": "grasp_rim",
+  "version": "1.0",
+  "category": "primitive",
+  "description": "Top-down rim pinch grasp and lift for open-top hollow containers (cups, bowls, mugs) including wide containers > 0.068 m.",
+  "preconditions": {
+    "hollow": true,
+    "requires_clear_approach": true
+  },
+  "postconditions": [
+    "gripper_holding",
+    "object_lifted"
+  ],
+  "metrics": {
+    "simulation_success_rate": 0.0,
+    "real_success_rate": null,
+    "total_trials": 0
+  },
+  "lineage": {
+    "parent": null,
+    "notes": "Seed primitive derived from ultra-lavira point-cloud rim grasp"
+  }
+}

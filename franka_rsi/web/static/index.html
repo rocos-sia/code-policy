@@ -1,0 +1,875 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Franka-GPT Studio · 具身递归自进化控制台</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel-2: #171f31;
+      --border: #253049;
+      --text: #e6edf7;
+      --muted: #8fa0be;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    /* Header */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 10px var(--ok);
+    }
+    .brand-dot.busy { background: var(--accent); box-shadow: 0 0 12px var(--accent); animation: pulse 1.1s infinite; }
+    .brand-dot.estop { background: var(--danger); box-shadow: 0 0 12px var(--danger); }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    select, input[type="text"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    select:focus, input[type="text"]:focus { border-color: var(--accent); }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { border-color: var(--accent); background: #1e2940; }
+    button.primary { background: linear-gradient(135deg, #0284c7, #4f46e5); border: none; color: #fff; }
+    button.primary:hover { filter: brightness(1.12); }
+    button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
+    button.danger:hover { background: #dc2626; }
+    button.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+
+    /* Main split layout */
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 12px;
+      padding: 12px;
+      min-height: 0;
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 0;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255,255,255,0.015);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .card-header strong { color: var(--text); }
+
+    /* Camera Viewport */
+    .cam-wrap {
+      position: relative;
+      background: #06080d;
+      aspect-ratio: 4 / 3;
+      max-height: 52vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .cam-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .cam-tabs { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+    .cam-tabs button { padding: 3px 8px; font-size: 11px; }
+    .rs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 12px;
+      background: #0d1422;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .rs-status {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .rs-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #64748b;
+      flex-shrink: 0;
+    }
+    .rs-dot.online { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .rs-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .rs-actions button { padding: 4px 10px; font-size: 11.5px; }
+    button.real2sim-btn {
+      background: linear-gradient(135deg, #0ea5e9, #10b981);
+      border: none;
+      color: #fff;
+      font-weight: 700;
+    }
+    button.real2sim-btn:hover { filter: brightness(1.1); }
+    button.real2sim-btn:disabled { opacity: 0.55; cursor: wait; }
+
+    /* Telemetry Grid */
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      background: #0e1420;
+    }
+    .metric {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+    }
+    .metric .label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .metric .val { font-family: var(--mono); font-size: 12.5px; margin-top: 3px; color: var(--text); font-weight: 600; }
+
+    /* Scene Objects & Skills Bottom Left */
+    .bottom-left {
+      flex: 1;
+      min-height: 0;
+    }
+    .skills-list {
+      padding: 10px 12px;
+      overflow-y: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 8px;
+    }
+    .skill-pill {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 11px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .skill-pill:hover { border-color: var(--accent); }
+    .skill-pill .s-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .skill-pill .s-name { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--accent); }
+    .skill-pill .s-ver { font-size: 10.5px; color: var(--muted); background: #0b0f17; padding: 1px 6px; border-radius: 99px; }
+    .skill-pill .s-desc { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
+
+    /* Right Column: Thinking Stream + Natural Language Chat */
+    .chat-card { flex: 1; min-height: 0; }
+    .stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .evt-user {
+      align-self: flex-end;
+      max-width: 85%;
+      background: linear-gradient(135deg, #1d4ed8, #4338ca);
+      color: #fff;
+      padding: 9px 13px;
+      border-radius: 12px 12px 2px 12px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .evt-user .meta { font-size: 10.5px; opacity: 0.78; margin-top: 3px; font-family: var(--mono); }
+    .evt-think {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 9px;
+      padding: 9px 12px;
+      font-size: 12.5px;
+    }
+    .evt-think.phase-LLM_EVOLVE { border-left-color: var(--accent-2); }
+    .evt-think.phase-REALSENSE, .evt-think.phase-VA_PERCEPTION { border-left-color: #10b981; background: rgba(16, 185, 129, 0.07); }
+    .evt-think.phase-SKILL_REGISTER { border-left-color: var(--ok); background: rgba(34, 197, 94, 0.08); }
+    .evt-think.phase-ERROR, .evt-think.phase-ESTOP { border-left-color: var(--danger); background: rgba(239, 68, 68, 0.08); }
+    .evt-think .t-head {
+      display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
+    }
+    .badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .phase-LLM_EVOLVE .badge { background: rgba(129, 140, 248, 0.18); color: #a5b4fc; }
+    .phase-REALSENSE .badge, .phase-VA_PERCEPTION .badge { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+    .phase-SKILL_REGISTER .badge { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+    .phase-ERROR .badge, .phase-ESTOP .badge { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+    .evt-think .t-title { font-weight: 600; color: var(--text); font-size: 12.5px; }
+    .evt-think .t-detail { color: var(--muted); white-space: pre-wrap; line-height: 1.45; font-size: 12px; }
+    details.code-box {
+      margin-top: 7px;
+      background: #090d14;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      overflow: hidden;
+    }
+    details.code-box summary {
+      padding: 5px 10px;
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      user-select: none;
+    }
+    details.code-box pre {
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 11.2px;
+      color: #cbd5e1;
+      overflow-x: auto;
+      line-height: 1.45;
+      max-height: 260px;
+    }
+    .evt-result {
+      padding: 9px 13px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid rgba(34, 197, 94, 0.45);
+      background: rgba(34, 197, 94, 0.12);
+      color: #86efac;
+    }
+    .evt-result.fail {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(239, 68, 68, 0.12);
+      color: #fca5a5;
+    }
+
+    /* Command Composer */
+    .composer {
+      border-top: 1px solid var(--border);
+      padding: 10px 12px;
+      background: #0e1420;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      font-size: 11.5px;
+      padding: 4px 9px;
+      border-radius: 99px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .chip:hover { color: var(--text); border-color: var(--accent); }
+    .input-row { display: flex; gap: 8px; }
+    .input-row input { flex: 1; padding: 9px 12px; font-size: 13px; }
+    .input-row button { padding: 9px 18px; }
+
+    /* Modal for viewing skill code */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.68);
+      display: none; align-items: center; justify-content: center; z-index: 99;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      width: min(760px, 92vw); max-height: 82vh;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .modal pre {
+      padding: 14px; overflow: auto; font-family: var(--mono); font-size: 12px;
+      line-height: 1.5; color: #dbeafe; background: #090d14;
+    }
+    @media (max-width: 980px) {
+      main { grid-template-columns: 1fr; overflow-y: auto; }
+      body { height: auto; overflow: auto; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div id="statusDot" class="brand-dot"></div>
+      <div>
+        <h1>Franka-GPT Studio</h1>
+        <span id="statusText">连接中...</span>
+      </div>
+    </div>
+    <div class="controls">
+      <select id="presetSelect" title="切换预设仿真场景">
+        <option value="tabletop_mixed">场景：综合桌面（橙色方块 + 宽口空心杯）</option>
+        <option value="wall_blocked">场景：靠墙障碍（触发多分支自进化）</option>
+        <option value="slippery_heavy">场景：低摩擦重物（滑脱进化）</option>
+      </select>
+      <select id="backendSelect" title="选择 LLM 思考后端">
+        <option value="openai" selected>后端：OpenAI 兼容 API</option>
+        <option value="codex">后端：本机 codex exec CLI</option>
+        <option value="mock">后端：离线演练（Mock 零费用）</option>
+      </select>
+      <input id="modelInput" type="text" list="modelOptions" placeholder="模型名 (如 gpt-6.3-astra)" value="gpt-6.3-astra" style="width: 160px;" />
+      <datalist id="modelOptions">
+        <option value="gpt-6.3-astra"></option>
+        <option value="gpt-6.2-astra"></option>
+        <option value="gpt-5.4"></option>
+        <option value="gpt-5.3-codex"></option>
+        <option value="gpt-5.2"></option>
+      </datalist>
+      <span id="codexControls" style="display:none; align-items:center; gap:6px;">
+        <select id="effortSelect" title="Codex 思考强度 (model_reasoning_effort)">
+          <option value="low">思考：低 (low)</option>
+          <option value="medium">思考：中 (medium)</option>
+          <option value="high" selected>思考：高 (high)</option>
+          <option value="xhigh">思考：极高 (xhigh)</option>
+        </select>
+        <button id="fastToggleBtn" type="button" onclick="toggleFastMode()" title="切换 Codex 快速模式 (service_tier=fast)">⚡ 快速：关</button>
+      </span>
+      <button id="resetBtn">重置场景</button>
+      <button id="estopBtn" class="danger">E-STOP 急停</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Left Column: Live Camera + Telemetry + Skill Library -->
+    <div class="col">
+      <div class="card">
+        <div class="card-header">
+          <strong>多视角对照 · D435 Real2Sim / MuJoCo</strong>
+          <div class="cam-tabs">
+            <button id="camReal2SimBtn" class="active" onclick="switchCam('real2sim')">实景+仿真四分屏</button>
+            <button id="camMultiBtn" onclick="switchCam('multi')">仿真四视角</button>
+            <button id="camRealRgbBtn" onclick="switchCam('cam_real_rgb')">D435 RGB</button>
+            <button id="camRealDepthBtn" onclick="switchCam('cam_real_depth')">D435 深度</button>
+            <button id="camHeadBtn" onclick="switchCam('cam_head_sim')">头部</button>
+            <button id="camSideBtn" onclick="switchCam('cam_side_sim')">侧面</button>
+            <button id="camTopBtn" onclick="switchCam('cam_top_sim')">顶视</button>
+            <button id="camWristBtn" onclick="switchCam('cam_wrist_sim')">腕部</button>
+            <button id="overlayBtn" class="active" onclick="toggleOverlay()">HUD</button>
+          </div>
+        </div>
+        <div class="rs-bar">
+          <div class="rs-status">
+            <span id="rsDot" class="rs-dot"></span>
+            <span id="rsStatusText">D435 未连接 · 请插 USB 3.0 后点击连接</span>
+          </div>
+          <div class="rs-actions">
+            <button id="rsExtrinsicBtn" type="button" onclick="promptExtrinsic()" title="设置手眼标定外参 T_base_cam.txt 路径">外参：模板</button>
+            <button id="rsConnectBtn" type="button" onclick="toggleRealSense()">连接 D435</button>
+            <button id="captureReal2SimBtn" type="button" class="real2sim-btn" onclick="captureReal2Sim()">📷 采集实景 → Real2Sim 重建 MuJoCo</button>
+          </div>
+        </div>
+        <div class="cam-wrap" onclick="onCamClick(event)" title="四分屏下点击任意画面可放大单视角；单视角下点击返回四分屏">
+          <img id="camImg" src="/api/stream.mjpg?cam=real2sim" alt="Live RealSense D435 + MuJoCo Multi-View Feed" />
+        </div>
+        <div class="telemetry">
+          <div class="metric">
+            <div class="label">TCP 坐标 (m)</div>
+            <div id="mTcp" class="val">--</div>
+          </div>
+          <div class="metric">
+            <div class="label">夹爪开度</div>
+            <div id="mGrip" class="val">--</div>
+          </div>
+          <div class="metric">
+            <div class="label">安全拦截</div>
+            <div id="mSafety" class="val">0</div>
+          </div>
+          <div class="metric">
+            <div class="label">技能库数量</div>
+            <div id="mSkills" class="val">--</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card bottom-left">
+        <div class="card-header">
+          <strong>自增长技能库 · Skill Library (SQLite)</strong>
+          <span id="sceneObjSummary" style="font-family: var(--mono); font-size: 11px;">--</span>
+        </div>
+        <div id="skillsList" class="skills-list"></div>
+      </div>
+    </div>
+
+    <!-- Right Column: Thinking Stream + Natural Language Interaction -->
+    <div class="col">
+      <div class="card chat-card">
+        <div class="card-header">
+          <strong>思考过程与递归自进化流 · Thinking &amp; RSI Trace</strong>
+          <button onclick="clearStream()" style="padding: 2px 8px; font-size: 11px;">清空视图</button>
+        </div>
+        <div id="stream" class="stream"></div>
+        <div class="composer">
+          <div class="chips">
+            <span class="chip" onclick="sendQuick('抓起橙色方块')">抓起橙色方块</span>
+            <span class="chip" onclick="sendQuick('抓起蓝色空心杯')">抓起蓝色空心杯</span>
+            <span class="chip" onclick="runWallDemo()">靠墙障碍自进化演示</span>
+            <span class="chip" onclick="sendQuick('把方块推开')">把方块推开</span>
+            <span class="chip" onclick="sendQuick('重置场景')">重置场景</span>
+          </div>
+          <div class="input-row">
+            <input id="cmdInput" type="text" placeholder="输入自然语言指令，例如：抓起桌面上的蓝色空心杯..." />
+            <button id="sendBtn" class="primary" onclick="sendCommand()">下发指令</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div id="codeModal" class="modal-bg" onclick="if(event.target===this) closeModal()">
+    <div class="modal">
+      <div class="card-header">
+        <strong id="modalTitle">Skill Code</strong>
+        <button onclick="closeModal()" style="padding: 3px 10px;">关闭</button>
+      </div>
+      <pre id="modalCode"></pre>
+    </div>
+  </div>
+
+  <script>
+    let currentCam = "real2sim";
+    let lastGridCam = "real2sim";
+    let showOverlay = true;
+    let codexFastMode = false;
+    let rsConnected = false;
+    let rsExtrinsicPath = "";
+    let skillsCache = [];
+
+    function syncBackendControls() {
+      const b = document.getElementById("backendSelect").value;
+      const modelInp = document.getElementById("modelInput");
+      const codexWrap = document.getElementById("codexControls");
+      modelInp.style.display = b === "mock" ? "none" : "inline-block";
+      codexWrap.style.display = b === "codex" ? "inline-flex" : "none";
+    }
+
+    function toggleFastMode() {
+      codexFastMode = !codexFastMode;
+      const btn = document.getElementById("fastToggleBtn");
+      btn.classList.toggle("active", codexFastMode);
+      btn.textContent = codexFastMode ? "⚡ 快速：开" : "⚡ 快速：关";
+      fetch("/api/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({fast_mode: codexFastMode})
+      });
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    }
+
+    function appendEvent(evt) {
+      const box = document.getElementById("stream");
+      const el = document.createElement("div");
+
+      if (evt.type === "user_command") {
+        el.className = "evt-user";
+        const extra = evt.backend === "codex"
+          ? ` · effort: ${esc(evt.reasoning_effort || "high")} · fast: ${evt.fast_mode ? "ON" : "OFF"}`
+          : "";
+        el.innerHTML = `${esc(evt.text)}<div class="meta">backend: ${esc(evt.backend)} · model: ${esc(evt.model)}${extra}</div>`;
+      } else if (evt.type === "thinking") {
+        const ph = evt.phase || "THINK";
+        el.className = `evt-think phase-${ph}`;
+        let codeHtml = "";
+        if (evt.code) {
+          codeHtml = `<details class="code-box"><summary>查看生成 / 调用的 Code Policy Python 代码</summary><pre>${esc(evt.code)}</pre></details>`;
+        }
+        el.innerHTML = `
+          <div class="t-head">
+            <span class="badge">${esc(ph)}</span>
+            <span class="t-title">${esc(evt.title || "")}</span>
+          </div>
+          <div class="t-detail">${esc(evt.detail || "")}</div>
+          ${codeHtml}
+        `;
+      } else if (evt.type === "result") {
+        el.className = "evt-result" + (evt.ok ? "" : " fail");
+        const tag = evt.evolved ? " [新技能已进化入库]" : "";
+        el.textContent = `${evt.ok ? "✓ 任务完成" : "✗ 任务未完成"}${tag}：${evt.message || ""}`;
+        refreshSkills();
+      } else {
+        return;
+      }
+
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function clearStream() {
+      document.getElementById("stream").innerHTML = "";
+    }
+
+    function switchCam(cam) {
+      currentCam = cam;
+      if (cam === "real2sim" || cam === "multi") {
+        lastGridCam = cam;
+      }
+      document.getElementById("camImg").src = `/api/stream.mjpg?cam=${encodeURIComponent(cam)}&t=${Date.now()}`;
+      [
+        "camReal2SimBtn", "camMultiBtn", "camRealRgbBtn", "camRealDepthBtn",
+        "camHeadBtn", "camSideBtn", "camTopBtn", "camWristBtn"
+      ].forEach(id => {
+        const b = document.getElementById(id);
+        if (b) b.classList.remove("active");
+      });
+      const map = {
+        real2sim: "camReal2SimBtn",
+        multi: "camMultiBtn",
+        cam_real_rgb: "camRealRgbBtn",
+        cam_real_depth: "camRealDepthBtn",
+        cam_head_sim: "camHeadBtn",
+        cam_side_sim: "camSideBtn",
+        cam_top_sim: "camTopBtn",
+        cam_wrist_sim: "camWristBtn"
+      };
+      if (map[cam] && document.getElementById(map[cam])) {
+        document.getElementById(map[cam]).classList.add("active");
+      }
+      fetch("/api/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({active_camera: cam})
+      });
+    }
+
+    function onCamClick(ev) {
+      const img = document.getElementById("camImg");
+      const rect = img.getBoundingClientRect();
+      if (currentCam !== "real2sim" && currentCam !== "multi") {
+        switchCam(lastGridCam);
+        return;
+      }
+      const rx = (ev.clientX - rect.left) / Math.max(1, rect.width);
+      const ry = (ev.clientY - rect.top) / Math.max(1, rect.height);
+      if (currentCam === "real2sim") {
+        if (ry < 0.5 && rx < 0.5) switchCam("cam_real_rgb");
+        else if (ry < 0.5 && rx >= 0.5) switchCam("cam_real_depth");
+        else if (ry >= 0.5 && rx < 0.5) switchCam("cam_head_sim");
+        else switchCam("cam_side_sim");
+      } else {
+        if (ry < 0.5 && rx < 0.5) switchCam("cam_head_sim");
+        else if (ry < 0.5 && rx >= 0.5) switchCam("cam_side_sim");
+        else if (ry >= 0.5 && rx < 0.5) switchCam("cam_top_sim");
+        else switchCam("cam_wrist_sim");
+      }
+    }
+
+    async function toggleRealSense() {
+      const btn = document.getElementById("rsConnectBtn");
+      btn.disabled = true;
+      try {
+        const url = rsConnected ? "/api/realsense/disconnect" : "/api/realsense/connect";
+        const r = await fetch(url, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: "{}"
+        });
+        const data = await r.json();
+        if (data.status) updateStatusUI(data.status);
+        if (data.ok && !rsConnected) {
+          switchCam("real2sim");
+        }
+      } finally {
+        btn.disabled = false;
+        refreshStatus();
+      }
+    }
+
+    async function promptExtrinsic() {
+      const p = window.prompt(
+        "请输入已标定的 4x4 手眼外参文件绝对路径（T_base_cam.txt 或 .npy，OpenCV 光学系 -> panda_link0）：",
+        rsExtrinsicPath || "/home/rocos/sia/code-policy/config/T_base_cam.txt"
+      );
+      if (!p || !p.trim()) return;
+      const r = await fetch("/api/realsense/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({extrinsic_path: p.trim()})
+      });
+      const data = await r.json();
+      if (!data.ok) {
+        appendEvent({type: "result", ok: false, message: `加载外参失败：${data.error || ""}`});
+      } else {
+        appendEvent({type: "result", ok: true, message: `已切换标定外参：${data.realsense.extrinsic_path}`});
+        refreshStatus();
+      }
+    }
+
+    async function captureReal2Sim() {
+      const btn = document.getElementById("captureReal2SimBtn");
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ 正在采帧并重建 MuJoCo...";
+      try {
+        const r = await fetch("/api/real2sim/capture", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({use_sam: false})
+        });
+        const data = await r.json();
+        if (data.ok) {
+          updateStatusUI(data);
+          switchCam("real2sim");
+        } else {
+          appendEvent({type: "result", ok: false, message: data.error || "实景 Real2Sim 重建失败"});
+        }
+      } catch (e) {
+        appendEvent({type: "result", ok: false, message: `请求失败：${e}`});
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+
+    async function toggleOverlay() {
+      showOverlay = !showOverlay;
+      document.getElementById("overlayBtn").classList.toggle("active", showOverlay);
+      await fetch("/api/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({show_overlay: showOverlay})
+      });
+    }
+
+    async function loadPreset(preset) {
+      const r = await fetch("/api/scene", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({preset})
+      });
+      const data = await r.json();
+      updateStatusUI(data);
+    }
+
+    async function runWallDemo() {
+      document.getElementById("presetSelect").value = "wall_blocked";
+      await loadPreset("wall_blocked");
+      await sendQuick("抓起靠墙的橙色方块");
+    }
+
+    async function sendQuick(text) {
+      document.getElementById("cmdInput").value = text;
+      await sendCommand();
+    }
+
+    async function sendCommand() {
+      const inp = document.getElementById("cmdInput");
+      const cmd = inp.value.trim();
+      if (!cmd) return;
+      const backend = document.getElementById("backendSelect").value;
+      const model = document.getElementById("modelInput").value.trim();
+      const payload = {command: cmd, backend, model};
+      if (backend === "codex") {
+        payload.reasoning_effort = document.getElementById("effortSelect").value;
+        payload.fast_mode = codexFastMode;
+      }
+      inp.value = "";
+      const r = await fetch("/api/command", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+      });
+      const data = await r.json();
+      if (!data.ok) {
+        appendEvent({type: "result", ok: false, message: data.error || "指令提交失败"});
+      }
+    }
+
+    function updateStatusUI(st) {
+      if (!st) return;
+      const dot = document.getElementById("statusDot");
+      dot.className = "brand-dot" + (st.phase === "estop" ? " estop" : (st.busy ? " busy" : ""));
+      document.getElementById("statusText").textContent = st.status_text || st.phase;
+      if (st.realsense) {
+        const rs = st.realsense;
+        rsConnected = Boolean(rs.connected);
+        rsExtrinsicPath = rs.extrinsic_path || "";
+        const rsDot = document.getElementById("rsDot");
+        const rsText = document.getElementById("rsStatusText");
+        const rsBtn = document.getElementById("rsConnectBtn");
+        const extBtn = document.getElementById("rsExtrinsicBtn");
+        rsDot.className = "rs-dot" + (rsConnected ? " online" : "");
+        if (rsConnected) {
+          const fpsTxt = rs.fps > 0 ? ` · ${rs.fps}fps` : "";
+          rsText.textContent = `${rs.device_name || "D435"} (${rs.serial || "LIVE"}) · ${rs.profile || ""}${fpsTxt}`;
+          rsBtn.textContent = "断开 D435";
+          rsBtn.classList.add("active");
+        } else {
+          rsText.textContent = rs.last_error
+            ? `D435 未连接 · ${rs.last_error}`
+            : "D435 未连接 · 请插 USB 3.0 后点击连接";
+          rsBtn.textContent = "连接 D435";
+          rsBtn.classList.remove("active");
+        }
+        extBtn.textContent = rs.extrinsic_is_template ? "外参：模板" : "外参：已标定";
+        extBtn.title = `当前外参文件：${rsExtrinsicPath}`;
+      }
+      if (st.robot) {
+        document.getElementById("mTcp").textContent = st.robot.tcp_xyz.map(v => v.toFixed(3)).join(", ");
+        document.getElementById("mGrip").textContent = `${st.robot.gripper_mm.toFixed(1)} mm`;
+        document.getElementById("mSafety").textContent = String(st.robot.safety_rejects);
+      }
+      if (st.skills_count != null) {
+        document.getElementById("mSkills").textContent = String(st.skills_count);
+      }
+      if (st.scene && st.scene.objects) {
+        const names = st.scene.objects.map(o => `${o.id}(${o.geometry})`).join(" · ");
+        document.getElementById("sceneObjSummary").textContent = names || "无物体";
+      }
+    }
+
+    async function refreshStatus() {
+      try {
+        const r = await fetch("/api/status");
+        const st = await r.json();
+        updateStatusUI(st);
+      } catch (_) {}
+    }
+
+    async function refreshSkills() {
+      try {
+        const r = await fetch("/api/skills");
+        const data = await r.json();
+        skillsCache = data.skills || [];
+        const wrap = document.getElementById("skillsList");
+        wrap.innerHTML = "";
+        skillsCache.forEach((sk, idx) => {
+          const div = document.createElement("div");
+          div.className = "skill-pill";
+          div.onclick = () => openSkillModal(idx);
+          div.innerHTML = `
+            <div class="s-top">
+              <span class="s-name">${esc(sk.skill_name)}</span>
+              <span class="s-ver">v${esc(sk.version)} · ${esc(sk.category)}</span>
+            </div>
+            <div class="s-desc">${esc(sk.description)}</div>
+          `;
+          wrap.appendChild(div);
+        });
+      } catch (_) {}
+    }
+
+    function openSkillModal(idx) {
+      const sk = skillsCache[idx];
+      if (!sk) return;
+      document.getElementById("modalTitle").textContent = `${sk.skill_name} v${sk.version} (${sk.category})`;
+      document.getElementById("modalCode").textContent = sk.code;
+      document.getElementById("codeModal").classList.add("open");
+    }
+    function closeModal() {
+      document.getElementById("codeModal").classList.remove("open");
+    }
+
+    document.getElementById("presetSelect").addEventListener("change", (e) => loadPreset(e.target.value));
+    document.getElementById("backendSelect").addEventListener("change", () => {
+      syncBackendControls();
+      fetch("/api/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({backend: document.getElementById("backendSelect").value})
+      });
+    });
+    document.getElementById("effortSelect").addEventListener("change", (e) => {
+      fetch("/api/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({reasoning_effort: e.target.value})
+      });
+    });
+    document.getElementById("resetBtn").addEventListener("click", () => loadPreset(document.getElementById("presetSelect").value));
+    document.getElementById("estopBtn").addEventListener("click", async () => {
+      const r = await fetch("/api/estop", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+      updateStatusUI(await r.json());
+    });
+    document.getElementById("cmdInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") sendCommand();
+    });
+
+    // Connect live SSE thinking stream
+    const es = new EventSource("/api/events");
+    es.onmessage = (msg) => {
+      try { appendEvent(JSON.parse(msg.data)); } catch (_) {}
+    };
+
+    syncBackendControls();
+    refreshStatus();
+    refreshSkills();
+    setInterval(refreshStatus, 800);
+  </script>
+</body>
+</html>

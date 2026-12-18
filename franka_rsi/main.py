@@ -1,0 +1,164 @@
+"""Franka-GPT unified CLI entry point supporting P1 Real2Sim, P2 Evolution, P3 Deploy, and P4 Replay-RSI.
+
+Supports BOTH LLM backends seamlessly:
+  --backend openai   -> OpenAIAPIBackend (OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL)
+  --backend codex    -> CodexCLIBackend  (local `codex exec` CLI)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from franka_rsi.adapters.perception_adapter import scene_graph_from_npz
+from franka_rsi.agent.evolution_loop import SelfEvolutionEngine
+from franka_rsi.agent.llm_client import create_llm_backend
+from franka_rsi.core.types import SceneGraph
+from franka_rsi.evolution.discrepancy_gate import diagnose_and_calibrate_episode
+from franka_rsi.evolution.episode_manager import deploy_with_dual_gate
+from franka_rsi.evolution.version_manager import SkillRegistry
+from franka_rsi.real2sim.scene_builder import build_mujoco_scene
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="franka-gpt", description="Franka-GPT Self-Evolving Manipulation CLI")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_r2s = sub.add_parser("real2sim", help="Build MuJoCo scene directory from an RGB-D .npz frame")
+    p_r2s.add_argument("--npz", required=True, help="Input RGB-D .npz file")
+    p_r2s.add_argument("--out", required=True, help="Output scene directory")
+    p_r2s.add_argument("--scene-id", default="scene_0001")
+
+    p_evo = sub.add_parser("evolve", help="Run skill retrieval & multi-branch evolution on a scene_graph.json")
+    p_evo.add_argument("--scene-graph", required=True, help="Path to scene_graph.json")
+    p_evo.add_argument("--target", required=True, help="Target object ID in scene_graph.json")
+    p_evo.add_argument("--task", required=True, help="Natural language task description")
+    p_evo.add_argument("--backend", default="openai", choices=["openai", "codex"])
+    p_evo.add_argument("--model", default=None)
+    p_evo.add_argument("--reasoning-effort", default=None, choices=["low", "medium", "high", "xhigh"], help="Codex CLI only")
+    p_evo.add_argument("--fast", action="store_true", help="Codex CLI only: enable service_tier=fast")
+    p_evo.add_argument("--max-rounds", type=int, default=5)
+    p_evo.add_argument("--branches", type=int, default=2)
+
+    p_dep = sub.add_parser("deploy", help="Run dual-gate deployment (MuJoCo + Shadow/Real) & record episode")
+    p_dep.add_argument("--scene-graph", required=True)
+    p_dep.add_argument("--skill", required=True, help="Registered skill name in skill_library")
+    p_dep.add_argument("--target", required=True)
+    p_dep.add_argument("--episode-out", required=True)
+    p_dep.add_argument("--real", action="store_true", help="Execute on real Franka FCI (default: shadow dry-run)")
+
+    p_rep = sub.add_parser("replay-evolve", help="Replay a failed episode in MuJoCo, diagnose/calibrate, and evolve")
+    p_rep.add_argument("--episode", required=True, help="Path to failed episode directory")
+    p_rep.add_argument("--task", default="Recover from real execution failure and lift target safely")
+    p_rep.add_argument("--backend", default="openai", choices=["openai", "codex"])
+    p_rep.add_argument("--model", default=None)
+    p_rep.add_argument("--reasoning-effort", default=None, choices=["low", "medium", "high", "xhigh"], help="Codex CLI only")
+    p_rep.add_argument("--fast", action="store_true", help="Codex CLI only: enable service_tier=fast")
+    p_rep.add_argument("--max-rounds", type=int, default=5)
+
+    p_web = sub.add_parser("web", help="Launch Franka-GPT Visual Web Studio (live camera + thinking stream + NL console)")
+    p_web.add_argument("--host", default="0.0.0.0")
+    p_web.add_argument("--port", type=int, default=8765)
+    p_web.add_argument("--preset", default="tabletop_mixed", choices=["tabletop_mixed", "wall_blocked", "slippery_heavy"])
+    p_web.add_argument("--realsense-serial", default=None, help="Optional Intel RealSense D435 serial number")
+    p_web.add_argument("--extrinsic", default=None, help="Path to calibrated 4x4 T_base_cam.txt/.npy extrinsic matrix")
+    p_web.add_argument("--table-z", type=float, default=0.0, help="Table height in panda_link0 base frame (meters)")
+    p_web.add_argument("--no-auto-realsense", action="store_true", help="Do not auto-open USB RealSense D435 at startup")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    if args.cmd == "real2sim":
+        sg, _raw = scene_graph_from_npz(args.npz, scene_id=args.scene_id)
+        built = build_mujoco_scene(sg, args.out)
+        print(json.dumps({"world_xml": str(built.world_xml), "objects": built.object_ids}, indent=2))
+        return 0
+
+    if args.cmd == "evolve":
+        sg = SceneGraph.from_dict(json.loads(Path(args.scene_graph).read_text(encoding="utf-8")))
+        registry = SkillRegistry()
+        kw = {}
+        if args.model:
+            kw["model"] = args.model
+        if args.backend == "codex":
+            if args.reasoning_effort:
+                kw["reasoning_effort"] = args.reasoning_effort
+            kw["fast_mode"] = bool(args.fast)
+        llm = create_llm_backend(args.backend, **kw)
+        engine = SelfEvolutionEngine(registry, llm, max_rounds=args.max_rounds, n_branches=args.branches)
+        res = engine.run(args.task, sg, args.target)
+        print(
+            json.dumps(
+                {
+                    "ok": res.ok,
+                    "evolved": res.evolved,
+                    "selected_skill": res.selected_skill_name,
+                    "version": res.selected_version,
+                    "rounds_used": res.rounds_used,
+                    "best_eval": res.best_candidate.eval_report.summary_dict() if res.best_candidate else None,
+                },
+                indent=2,
+            )
+        )
+        return 0 if res.ok else 1
+
+    if args.cmd == "deploy":
+        sg = SceneGraph.from_dict(json.loads(Path(args.scene_graph).read_text(encoding="utf-8")))
+        registry = SkillRegistry()
+        sk = registry.get_skill(args.skill)
+        if sk is None:
+            raise SystemExit(f"Skill not found: {args.skill!r}")
+        rep = deploy_with_dual_gate(
+            sk.read_code(),
+            sg,
+            args.target,
+            args.episode_out,
+            skill_name=sk.skill_name,
+            skill_version=sk.version,
+            shadow=not args.real,
+            no_robot=not args.real,
+        )
+        print(json.dumps({"ok": rep.ok, "gate_failed": rep.gate_failed, "episode_dir": str(rep.episode_dir)}, indent=2))
+        return 0 if rep.ok else 1
+
+    if args.cmd == "replay-evolve":
+        diag = diagnose_and_calibrate_episode(args.episode)
+        print(json.dumps({"diagnosis": diag.diagnosis, "notes": diag.notes, "calibrated_params": diag.calibrated_params}, indent=2))
+        if diag.calibrated_scene is None or diag.diagnosis == "real_succeeded":
+            return 0
+        registry = SkillRegistry()
+        kw = {}
+        if args.model:
+            kw["model"] = args.model
+        if args.backend == "codex":
+            if args.reasoning_effort:
+                kw["reasoning_effort"] = args.reasoning_effort
+            kw["fast_mode"] = bool(args.fast)
+        llm = create_llm_backend(args.backend, **kw)
+        engine = SelfEvolutionEngine(registry, llm, max_rounds=args.max_rounds)
+        res = engine.run(args.task, diag.calibrated_scene, diag.nominal_replay.target_id)
+        print(json.dumps({"evolved_ok": res.ok, "skill": res.selected_skill_name, "version": res.selected_version}, indent=2))
+        return 0 if res.ok else 1
+
+    if args.cmd == "web":
+        from franka_rsi.web.server import start_web_server
+
+        start_web_server(
+            host=args.host,
+            port=args.port,
+            preset=args.preset,
+            realsense_serial=args.realsense_serial,
+            extrinsic_path=args.extrinsic,
+            table_z_in_base=args.table_z,
+            auto_connect_realsense=not args.no_auto_realsense,
+            blocking=True,
+        )
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

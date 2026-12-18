@@ -1,0 +1,24 @@
+{
+  "skill_name": "grasp_top",
+  "version": "1.0",
+  "category": "primitive",
+  "description": "Top-down body grasp and lift for solid objects with narrower horizontal span <= 0.068 m and unobstructed approach.",
+  "preconditions": {
+    "max_min_width_m": 0.068,
+    "hollow": false,
+    "requires_clear_approach": true
+  },
+  "postconditions": [
+    "gripper_holding",
+    "object_lifted"
+  ],
+  "metrics": {
+    "simulation_success_rate": 0.0,
+    "real_success_rate": null,
+    "total_trials": 0
+  },
+  "lineage": {
+    "parent": null,
+    "notes": "Seed primitive derived from ultra-lavira geometric body grasp"
+  }
+}
