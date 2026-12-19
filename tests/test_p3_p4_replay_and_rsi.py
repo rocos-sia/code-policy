@@ -1,9 +1,10 @@
 """P3 & P4 End-to-End Verification:
-  - P3: Dual-gate deployment (MuJoCo + Shadow 0-reject) + standardized Episode directory recording.
-  - P4: Deterministic command-stream replay in MuJoCo, Discrepancy Matrix (`model_error` vs `policy_error`),
-        automatic MuJoCo physical parameter sweep calibration, closed-loop RSI evolution, and
-        Anti-Regression Gating (`accept_update` vs `branch_new_skill` vs `reject`).
+- P3: Dual-gate deployment (MuJoCo + Shadow 0-reject) + standardized Episode directory recording.
+- P4: Deterministic command-stream replay in MuJoCo, Discrepancy Matrix (`model_error` vs `policy_error`),
+      automatic MuJoCo physical parameter sweep calibration, closed-loop RSI evolution, and
+      Anti-Regression Gating (`accept_update` vs `branch_new_skill` vs `reject`).
 """
+
 from __future__ import annotations
 
 import json
@@ -37,7 +38,9 @@ def _block_scene(scene_id: str = "block_scene", y: float = 0.0) -> SceneGraph:
 
 
 def test_p3_dual_gate_deployment_and_deterministic_replay(tmp_path: Path):
-    registry = SkillRegistry(DEFAULT_SKILL_LIB_DIR)
+    registry = SkillRegistry(
+        shutil.copytree(DEFAULT_SKILL_LIB_DIR, tmp_path / "skill_library", ignore=shutil.ignore_patterns("*.db*"))
+    )
     sk = registry.get_skill("grasp_top")
     assert sk is not None
     sg = _block_scene("p3_deploy")
@@ -81,7 +84,7 @@ def test_p3_dual_gate_deployment_and_deterministic_replay(tmp_path: Path):
     assert replay.final_lift_m > 0.05
 
 
-def test_p4_model_error_calibration_and_closed_loop_rsi_evolution(tmp_path: Path):
+def test_p4_model_error_calibration_and_closed_loop_rsi_evolution(tmp_path: Path, recorded_fixture):
     """V1 Core Acceptance Test:
     1. Real execution of `grasp_top` fails due to an unmodeled slippery/heavy block (`real_ok=False`).
     2. Nominal MuJoCo replay succeeds (`sim_ok=True`) -> Discrepancy Matrix diagnoses `model_error`.
@@ -90,7 +93,7 @@ def test_p4_model_error_calibration_and_closed_loop_rsi_evolution(tmp_path: Path
     4. SelfEvolutionEngine evolves a high-force grasp against the calibrated simulator and lifts it!
     """
     lib_copy = tmp_path / "skill_library"
-    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy)
+    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy, ignore=shutil.ignore_patterns("*.db*"))
     registry = SkillRegistry(lib_copy)
     sk_top = registry.get_skill("grasp_top")
     assert sk_top is not None
@@ -99,28 +102,35 @@ def test_p4_model_error_calibration_and_closed_loop_rsi_evolution(tmp_path: Path
     # Record a real-like command stream via P3 shadow deploy, then mark the real outcome as Failed (slip)
     ep_tmp = tmp_path / "ep_seed"
     dep = deploy_with_dual_gate(
-        sk_top.read_code(), sg, "block_01", ep_tmp,
-        skill_name="grasp_top", skill_version="1.0", shadow=True, no_robot=True, n_sim_perturbations=0,
+        sk_top.read_code(),
+        sg,
+        "block_01",
+        ep_tmp,
+        skill_name="grasp_top",
+        skill_version="1.0",
+        shadow=True,
+        no_robot=True,
+        n_sim_perturbations=0,
     )
     assert dep.ok
 
     ep_fail = tmp_path / "episode_real_fail"
-    cmds = load_cmd_stream_csv(ep_tmp / "robot" / "cmd_stream.csv")
     save_episode(
         ep_fail,
         scene=sg,
         skill_name="grasp_top",
         skill_version="1.0",
         target_id="block_01",
-        cmd_stream=cmds,
-        joint_states=[],
-        tcp_poses=[],
-        gripper_states=[],
+        **recorded_fixture(ep_tmp),
         external_torques=[],
         action_log=[],
         event_log=["real_grasp_slip"],
-        outcome=SkillOutcome(ok=False, fail_code="grasp_slip", message="Object slipped out of fingers on real Franka"),
+        outcome=SkillOutcome(
+            ok=False, fail_code="grasp_slip", message="Object slipped out of fingers on real Franka"
+        ),
         real_object_pos_after={"block_01": [0.46, 0.0, 0.040]},
+        execution_mode="real",
+        extra_meta={"shadow": False, "no_robot": False, "execution_mode": "real"},
     )
 
     # Step 1: Replay & Discrepancy Diagnosis -> must detect model_error and calibrate physics
@@ -186,12 +196,16 @@ def execute(robot, scene, target_id: str, params: dict) -> SkillOutcome:
     cal_sg = diag.calibrated_scene
     engine = SelfEvolutionEngine(registry, llm, max_rounds=2, n_branches=1, n_perturbations=1)
     evo = engine.run("Recover from slip on heavy slippery block_01", cal_sg, "block_01")
-    assert evo.ok and evo.evolved, f"Expected RSI evolution to solve slippery heavy block: {[c.eval_report.summary_dict() for c in evo.archive]}"
+    assert evo.ok and evo.evolved, (
+        f"Expected RSI evolution to solve slippery heavy block: {[c.eval_report.summary_dict() for c in evo.archive]}"
+    )
     assert evo.selected_skill_name == "grasp_top_firm"
 
 
-def test_p4_regression_gate_accept_update_vs_branch_vs_reject():
-    registry = SkillRegistry(DEFAULT_SKILL_LIB_DIR)
+def test_p4_regression_gate_accept_update_vs_branch_vs_reject(tmp_path: Path):
+    registry = SkillRegistry(
+        shutil.copytree(DEFAULT_SKILL_LIB_DIR, tmp_path / "skill_library", ignore=shutil.ignore_patterns("*.db*"))
+    )
     sk_top = registry.get_skill("grasp_top")
     assert sk_top is not None
 
@@ -222,5 +236,7 @@ def execute(robot, scene, target_id: str, params: dict) -> SkillOutcome:
     assert d_branch.regressed_cases == ["block_side"]
 
     # 3) Unsafe code -> reject
-    d_reject = evaluate_regression_gate("import os\ndef execute(robot, scene, target_id, params): pass", case_cur, [case_hist], n_perturbations=0)
+    d_reject = evaluate_regression_gate(
+        "import os\ndef execute(robot, scene, target_id, params): pass", case_cur, [case_hist], n_perturbations=0
+    )
     assert d_reject.decision == "reject"

@@ -49,7 +49,7 @@ flowchart TD
 
 ### 核心设计哲学
 
-- **高层决策与底层安全硬隔离**：GPT 仅通过受限 `RobotAPI` 编写/修改高层操作技能（`Code Policy`），严禁触碰硬件驱动、急停、关节硬限位与安全屏障。
+- **策略进程与宿主控制接口**：GPT 仅通过受限 `RobotAPI` 编写/修改高层操作技能（`Code Policy`），严禁触碰硬件驱动、急停、关节硬限位与安全屏障。
 - **Sim / Real 同一套技能接口**：同一个 `execute(robot, scene, target_id, params) -> SkillOutcome` 技能函数不改一行代码即可在 `MuJoCoEnv` 与 `UltraLaViRAEnvAdapter`（Shadow / Franka FCI）中无缝运行。
 - **先几何、后辨识，绝不编造物理属性**：视觉感知阶段对未知的 `mass` / `friction` 严格留空 `null`；只有真机出现滑脱/碰撞差异时，才由 P4 失败重放驱动 MuJoCo 参数校准。
 - **只读复用，绝不重写底层**：`third_party/ultra-lavira-code`、`third_party/pin_ik`、`third_party/mujoco_menagerie` 全部保持只读原版，通过薄适配器层集成。
@@ -87,16 +87,18 @@ flowchart TD
   - **OpenAI 兼容 API（`openai`）**：自动加载项目根目录 `.env`，兼容 `gpt-6.3-astra` / `gpt-5*` / `o*` 系列的 `max_completion_tokens` 参数，同时支持官方与第三方 OpenAI 兼容网关。
   - **本地 `codex exec` CLI（`codex`）**：非交互式子进程调用本机已登录的 Codex CLI，支持指定模型、思考强度（`-c model_reasoning_effort=low|medium|high|xhigh`）与快速模式（`-c service_tier="fast"`）。
   - **Mock 离线演练（`mock`）**：零 API 消耗，内置靠墙障碍/低摩擦滑脱进化演示。
-- [sandbox.py](franka_rsi/agent/sandbox.py)：AST 白名单静态校验 + 受限 `__builtins__` + 独立子进程隔离执行，硬性阻止文件系统、网络、Shell 或底层硬件导入。
-- [evolution_loop.py](franka_rsi/agent/evolution_loop.py)：`技能库检索 → 基准评估 → 失败诊断 → 多分支候选生成 → MuJoCo 扰动评分 → 优胜技能自动注册`。
+- [sandbox.py](franka_rsi/agent/sandbox.py)：策略在独立的 `spawn` 进程内执行。部署和 Web 的宿主仅解析最多 64 KiB 的 UTF-8 JSON 字节帧，逐项验证操作、参数、数组形状、有限值和范围。仿真评估结果同样使用 JSON。宿主看门狗在同步动作期间仍检查取消和超时。
+  - Linux 工作进程在加载依赖和初始化仿真后清空环境变量，设置 CPU、地址空间和文件大小限制，再应用 seccomp 系统调用白名单。过滤器安装失败时拒绝执行。策略执行期间限制打开文件、创建网络连接和启动进程，已有文件描述符仍可读写。
+  - AST 和受限内置函数仅是第一层检查。子进程与宿主共享操作系统和用户身份，未创建独立的容器或虚拟机。该实现没有对 Python 原生扩展、继承的资源或恶意策略提供完整隔离保证。
+- [evolution_loop.py](franka_rsi/agent/evolution_loop.py)：`技能库检索 → 基准评估 → 失败诊断 → 多分支候选生成 → MuJoCo 扰动评分 → 历史回归 → 注册或待审核`。
 
 ### P3 · 双门控真机部署与标准化遥测
-- [episode_manager.py](franka_rsi/evolution/episode_manager.py)：执行 `AST 安全校验 → MuJoCo 仿真扰动门控 → Shadow / Franka Real SafetyLayer 门控`，每次执行自动记录完整 Episode（`scene_graph.json`、`cmd_stream.csv`、`joint_states.csv`、`tcp_pose.csv`、`gripper_state.csv`、`external_torque.csv`、`result.json`）。
+- [episode_manager.py](franka_rsi/evolution/episode_manager.py)：执行 `AST 安全校验 → MuJoCo 仿真扰动门控 → Shadow / Franka Real SafetyLayer 门控`，真机先校验显式 TCP、桌高、相机标定、控制参数与初始反馈。仅实时线程调用关节驱动，夹爪单独同步确认。停机撤销本次硬件会话，等待在途调用退出并记录中断、超时和停止失败。驱动调用若永久阻塞，停机等待也可能持续阻塞。Shadow 预演要求零安全拒绝、无急停和驱动故障。宿主检查目标处的接近、闭爪和抬升，或低位定向推动与撤离，或持物搬运、到位开爪与回撤。进入真机构造前还会核对 MuJoCo 标称试验的夹爪命令序列。异常时先锁停，再尝试保存部分 Episode，最后释放资源。常规记录包括（`scene_graph.json`、`cmd_stream.csv`、`joint_states.csv`、`tcp_pose.csv`、`gripper_state.csv`、`external_torque.csv`、`result.json`）。
 
 ### P4 · 失败重放、物理差异归因与防退化 RSI
-- [replay.py](franka_rsi/sim/replay.py)：基于时间戳重放记录的**高层控制指令流**（而非直接塞入真实关节测量值），精准复现接触物理。
-- [discrepancy_gate.py](franka_rsi/evolution/discrepancy_gate.py)：自动区分 `policy_error` 与 `model_error`；出现“仿真成功、真机滑脱”时自动扫描校准摩擦系数 `mu` 与质量 `mass`，待仿真稳定复现真机失败后再触发 GPT 代码进化。
-- [regression_gate.py](franka_rsi/evolution/regression_gate.py)：新候选必须在当前失败场景与历史成功场景集上共同通过，若修复新场景导致旧场景退化，自动触发 **`branch_new_skill`** 分支隔离而非覆盖父技能。
+- [replay.py](franka_rsi/sim/replay.py)：拒绝重复、倒序、非有限时间戳。真实记录使用累计时钟对齐物理步长，最后稳定阶段单独计时。Shadow 使用合成动作时长，禁止用于物理校准。速度模式保留发送的速度列，MuJoCo 按关节参考位置重放，不能据此推断控制器动力学或接触力完全一致。
+- [discrepancy_gate.py](franka_rsi/evolution/discrepancy_gate.py)：物理归因前核对闭爪指令、夹爪事件和实测开度变化。证据缺失或矛盾的 Episode 禁止进化。仿真成功、真机滑脱时扫描摩擦系数、质量和夹持力，首个复现失败的参数组合仅作为候选假设，尚未验证重复稳定性。
+- [regression_gate.py](franka_rsi/evolution/regression_gate.py)：CLI、Web 和直接调用引擎共用历史门控。抓取和推动默认使用独立的开放桌面方块基线，历史集为空时只登记为 `pending_review`。历史回归失败时用 `specialized_for` 限定新分支适用的场景，保留通用技能。版本分配、目录发布与索引写入通过 SQLite 写事务串行化，拒绝重写同名同版本及跨任务覆盖。抓取、推动和放置检索均检查任务类型与专用场景。
 
 ### Visual Web Studio · 实时多视角与实景交互控制台
 - 零前端构建依赖（纯标准库 `ThreadingHTTPServer` + SSE + 单路拼接 MJPEG 流），打开浏览器即用。
@@ -180,6 +182,8 @@ pip install \
   pybind11 openai httpx pyrealsense2 pytest
 ```
 
+> 策略执行依赖 Linux、可读的 `/proc/self/statm` 和 `libseccomp.so.2`（Ubuntu 软件包 `libseccomp2`）。
+
 > **提示**：若宿主机 `~/.local/lib/python3.10/site-packages` 中装有冲突包（如 ROS/Dash 插件），运行命令时建议统一加前缀 `PYTHONNOUSERSITE=1`。
 
 ### 5.3 拉取只读第三方依赖并编译 `pin_ik_py`
@@ -214,7 +218,7 @@ cp .env.example .env
 ```bash
 cd code-policy
 PYTHONNOUSERSITE=1 python -u -m franka_rsi.main web \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 18765 \
   --preset tabletop_mixed
 ```
@@ -226,7 +230,7 @@ PYTHONNOUSERSITE=1 python -u -m franka_rsi.main web \
 - `--table-z <FLOAT>`：桌面在 `panda_link0` 基座系中的 Z 高度（单位：米，默认 `0.0`）
 - `--no-auto-realsense`：启动时不自动打开已插入的 USB RealSense 相机
 
-启动后浏览器访问 **`http://127.0.0.1:18765/`**。
+启动后浏览器访问 **`http://127.0.0.1:18765/`**。服务仅接受本机回环地址，使用 HTTP Basic 认证，用户名为 `studio`，随机口令显示在启动终端，请妥善保护终端和日志。Web 仅可加载 `datasets/` 或采集目录下的 NPZ，以及 `config/` 中的 TXT、NPY 外参。切换或重建场景保留急停锁存，须单独点击“解除急停”。
 
 ### 6.2 界面功能布局
 
@@ -256,7 +260,8 @@ PYTHONNOUSERSITE=1 python -u -m franka_rsi.main web \
 | `POST /api/command` | 下发自然语言指令（携带 `command`、`backend`、`model` 及可选 `reasoning_effort`、`fast_mode`） |
 | `POST /api/scene` | 切换内置预设场景（`tabletop_mixed` / `wall_blocked` / `slippery_heavy`） |
 | `POST /api/load_npz` | 从离线 `.npz` RGB-D 帧重建场景 |
-| `POST /api/estop` | 立即触发安全急停，锁定关节目标并中止动作 |
+| `POST /api/estop` | 锁存仿真急停并取消当前任务 |
+| `POST /api/clear_estop` | 显式解除仿真急停，已取消任务不会恢复 |
 
 ---
 
@@ -307,7 +312,11 @@ PYTHONNOUSERSITE=1 python -m franka_rsi.main evolve \
   --fast
 ```
 
-### P3 · 双门控部署（默认 Shadow 干跑，加 `--real` 执行真机）
+### P3 · 双门控部署（默认 Shadow 干跑）
+
+真机预检要求场景 `robot.state_source` 为 `fci`，该标记本身不能证明数据来源。程序先以只读模式核对关节与夹爪反馈，拒绝错误状态，不自动恢复控制器。空载闭指使用 `force_n=1.0` 请求位置移动，力控抓取使用 `eps_outer=0.08` m，实际容差仍需现场确认。默认 Shadow 没有初始持物证据，放置预演会拒绝放行。
+
+> 当前验收范围仅限离线测试。以下真机示例仅说明参数。完成独立复审、工作站标定与 HIL 验收前，禁止真机自主执行。Web 急停仅控制仿真，不能替代现场实体急停。
 
 ```bash
 # Shadow 模式（不驱动真实电机，完整走完 SafetyLayer + 遥测归档）
@@ -317,11 +326,12 @@ PYTHONNOUSERSITE=1 python -m franka_rsi.main deploy \
   --target block_01 \
   --episode-out datasets/episodes/episode_0001
 
-# 真机执行（需配置好 Franka FCI 网络与安全确认）
+# 真机执行（必须通过 --cell 指定经标定验证的工作站配置，严禁使用示例模板；会先自动跑 Shadow 预演再上真机）
 PYTHONNOUSERSITE=1 python -m franka_rsi.main deploy \
   --scene-graph datasets/scenes/scene_0001/scene_graph.json \
   --skill grasp_top \
   --target block_01 \
+  --cell config/franka_cell.json \
   --episode-out datasets/episodes/episode_0001 \
   --real
 ```
@@ -364,8 +374,9 @@ from franka_rsi.core.frames import top_down_tcp_pose
 from franka_rsi.core.types import SkillOutcome
 
 def execute(robot, scene, target_id: str, params: dict) -> SkillOutcome:
-    # robot 仅暴露：get_state(), check_ik(), move_tcp(), move_joints(),
-    #               set_gripper(), get_object_pose(), check_collision(), stop()
+    # robot 仅暴露受限同步 RPC 接口：get_state(), get_tcp_pose(), get_joint_positions(),
+    # get_gripper_width(), get_ext_wrench(), check_ik(), move_tcp(), move_joints(),
+    # set_gripper(), stop()
     obj = next((o for o in scene.objects if o.id == target_id), None)
     if obj is None:
         return SkillOutcome(ok=False, fail_code="precondition_failed", message="Target missing")
@@ -396,8 +407,15 @@ PYTHONNOUSERSITE=1 pytest -v tests/
 | [test_p0_pin_ik_and_env.py](tests/test_p0_pin_ik_and_env.py) | P0 逆解与安全 | `pin_ik` 100/100 求解成功，平均耗时 `0.085 ms`；低于桌面目标被安全层 100% 拦截；MuJoCo / Shadow 接口一致性验证 |
 | [test_p1_real2sim.py](tests/test_p1_real2sim.py) | P1 自动 Real2Sim | 合成 RGB-D → `scene_graph.json` → `world.xml`；2 s 重力静置漂移 `< 2 mm / < 1 deg`；实心块与 12 段薄壁空心杯均物理抓起抬升 |
 | [test_p2_agent_and_evolution.py](tests/test_p2_agent_and_evolution.py) | P2 GPT 与进化 | AST 沙盒拦截恶意代码；双后端（OpenAI API / Codex CLI）参数与解析单测；靠墙障碍多分支自进化生成 `grasp_wall_parallel` 并入库复用 |
-| [test_p3_p4_replay_and_rsi.py](tests/test_p3_p4_replay_and_rsi.py) | P3 & P4 闭环 RSI | 双门控部署与 Episode 落盘；时间戳指令流重放；`model_error` 自动扫描校准低摩擦物理参数并触发进化；防退化门控（`accept_update` / `branch_new_skill` / `reject`） |
-| [test_web_ui.py](tests/test_web_ui.py) | Web Studio + D435 | HTTP/SSE/MJPEG 全通路；`real2sim` / `multi` / 6 路单视角渲染；D435 实景采帧一键重建 2 个桌面物体；靠墙障碍在线自进化与 E-STOP |
+| [test_p3_p4_replay_and_rsi.py](tests/test_p3_p4_replay_and_rsi.py) | P3 & P4 离线闭环 | 双门控部署与连续遥测落盘；时间戳指令流重放；合成真机滑脱场景下的 `model_error` 参数扫描与闭环进化；防退化门控（`accept_update` / `branch_new_skill` / `reject`） |
+| [test_web_ui.py](tests/test_web_ui.py) | Web Studio + 模拟 D435 | HTTP/单帧 JPEG/事件历史/API 全通路；`real2sim` / `multi` / 6 路单视角渲染；注入合成 D435 RGB-D 帧一键重建 2 个桌面物体；靠墙障碍在线自进化与 E-STOP |
+| [test_audit_regressions.py](tests/test_audit_regressions.py) | 安全与闭环回归 | 覆盖无反馈运动拦截、丢弃指令不入账、E-STOP 锁存与插值中止、真机模板配置拦截、夹持力契约、非零桌高一致、D435 断线旧帧拦截、方块/圆柱分类、空夹爪物理限位、推动/空放多任务评估、Shadow 不参与真机校准、空重放判无效、未解决误差禁发布、回归门控强接入、场景切换取消旧任务与注册表重启版本稳定 |
+
+> **验收边界**　本轮通过的 158 项测试（原有 94 项，新增 64 项）均为离线软件回归。硬件控制接口、异步停机确认、夹爪实际抓取容差、任务级 Shadow 完整性和真实遥测归因仍须独立验收。真机部署前必须完成 HIL-01～HIL-10 并取得现场批准。禁止未经批准的自主真机部署。
+>
+> HIL-01～05 覆盖实体急停与安全回路、FCI 通信与实时性、唯一控制权及停机后零新增命令、TCP 与工作站坐标、D435 标定。HIL-06～10 覆盖初始反馈、夹爪契约、异常停机、遥测与控制器日志核对、分级现场验证。
+
+> **验证范围说明**：测试使用临时技能库、合成 RGB-D、上游控制循环与隔离传输桩。禁止 TCP 的环境通过内存字节流测试 HTTP 处理器，不覆盖实际监听和网络传输。校准用例使用人工构造时间轴和反馈的测试夹具。测试通过不能证明 FCI 实时性、急停响应、传感器精度、真实抓取或力控性能。真实 Franka 与 D435 仍需现场 HIL 验收。
 
 ---
 

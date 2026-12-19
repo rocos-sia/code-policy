@@ -77,6 +77,7 @@ class SceneGraph:
     objects: list[ObjectNode] = field(default_factory=list)
     obstacles: list[ObjectNode] = field(default_factory=list)
     unobserved_regions: list[dict[str, Any]] = field(default_factory=list)
+    robot_state_source: str = "unspecified"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,6 +85,7 @@ class SceneGraph:
             "frame": self.frame,
             "robot": {
                 "type": self.robot_type,
+                "state_source": self.robot_state_source,
                 "joint_positions": [float(v) for v in self.joint_positions],
                 "gripper_width": float(self.gripper_width_m),
             },
@@ -104,9 +106,22 @@ class SceneGraph:
     def from_dict(cls, data: dict[str, Any]) -> "SceneGraph":
         robot = data.get("robot") or {}
         table = data.get("table") or {}
+        if robot.get("state_source") == "fci":
+            # Do not turn booleans, strings or missing fields into plausible measurements.
+            joints = robot.get("joint_positions")
+            if (
+                not isinstance(joints, list)
+                or len(joints) != 7
+                or any(
+                    type(v) not in (float, int)
+                    for v in (*joints, robot.get("gripper_width"), table.get("height"))
+                )
+            ):
+                raise ValueError("Missing or malformed FCI state")
         return cls(
             scene_id=str(data["scene_id"]),
             frame=str(data.get("frame", "panda_link0")),
+            robot_state_source=str(robot.get("state_source", "unspecified")),
             robot_type=str(robot.get("type", "franka_panda")),
             joint_positions=[float(v) for v in robot.get("joint_positions", [])],
             gripper_width_m=float(robot.get("gripper_width", 0.08)),

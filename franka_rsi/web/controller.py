@@ -11,6 +11,7 @@ Bridges:
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
 import json
@@ -26,16 +27,14 @@ import cv2
 import numpy as np
 
 from franka_rsi.adapters.perception_adapter import perceive_to_scene_graph, scene_graph_from_npz
-from franka_rsi.adapters.realsense_camera import RealSenseD435Manager, depth_to_colormap_rgb, list_realsense_devices
+from franka_rsi.adapters.realsense_camera import RealSenseD435Manager, list_realsense_devices
 from franka_rsi.agent.evolution_loop import SelfEvolutionEngine
 from franka_rsi.agent.llm_client import MockLLMBackend, create_llm_backend
-from franka_rsi.agent.sandbox import _safe_builtins, validate_skill_code
+from franka_rsi.agent.sandbox import execute_skill_isolated_rpc, validate_skill_code
 from franka_rsi.core.frames import Q_READY, T_to_pose_wxyz
-from franka_rsi.core.robot_env import RobotAPI
 from franka_rsi.core.types import ObjectNode, SceneGraph, SkillOutcome
 from franka_rsi.evolution.version_manager import DEFAULT_SKILL_LIB_DIR, SkillRegistry
 from franka_rsi.real2sim.scene_builder import BuiltScene, build_mujoco_scene
-from franka_rsi.sim.evaluator import evaluate_skill_code
 from franka_rsi.sim.mujoco_env import MuJoCoEnv
 
 
@@ -251,6 +250,9 @@ class FrankaStudioController:
             else Path(__file__).resolve().parents[2] / "datasets" / "real2sim_captures"
         )
         self._env_lock = threading.RLock()
+        self._state_lock = threading.RLock()
+        self._switch_lock = threading.RLock()
+        self._switching = False
         self._frame_lock = threading.Lock()
         self._sub_lock = threading.Lock()
         self._subscribers: list[queue.Queue] = []
@@ -282,12 +284,20 @@ class FrankaStudioController:
         self._last_render_t = 0.0
         self._worker_thr: threading.Thread | None = None
         self._busy = False
+        self._estop_latched = False
+        self._scene_generation = 0
+        self._cancel_event = threading.Event()
 
         self.load_preset(initial_preset)
         if auto_connect_realsense and list_realsense_devices():
             self.connect_realsense()
 
     def close(self) -> None:
+        with self._state_lock:
+            self._cancel_event.set()
+            self._estop_latched = True
+            if self.env:
+                self.env.stop()
         self.realsense.disconnect()
         with self._env_lock:
             if self.env is not None:
@@ -563,10 +573,9 @@ class FrankaStudioController:
             return {"ok": False, "error": "当前正在执行任务，请稍候或先触发急停后再重建场景"}
 
         try:
-            with self._env_lock:
-                q_cur = self.env.get_state().q if self.env is not None else Q_READY.copy()
-                g_cur = self.env.get_state().gripper_width_m if self.env is not None else 0.08
-            obs, fr = self.realsense.build_perception_obs(q_arm=q_cur, gripper_width_m=g_cur)
+            # P1-04: Do not mix stale post-grasp MuJoCo arm poses into real D435 perception;
+            # use canonical parked observation pose Q_READY until live Franka FCI state is connected.
+            obs, fr = self.realsense.build_perception_obs(q_arm=Q_READY.copy(), gripper_width_m=0.08)
         except Exception as exc:  # noqa: BLE001
             self.emit(
                 "thinking",
@@ -594,6 +603,9 @@ class FrankaStudioController:
             cam_head__intrinsic_matrix=cam_head["intrinsic_matrix"],
             cam_head__extrinsic_matrix=cam_head["extrinsic_matrix"],
             right_arm_joint_state=obs["state"]["right_arm_joint_state"],
+            right_ee_joint_state=obs["state"]["right_ee_joint_state"],
+            table_z_in_base=np.array([float(self.realsense.table_z_in_base)], dtype=float),
+            robot_state_source=np.array(["sim_assumption"]),
         )
 
         self.emit(
@@ -604,21 +616,24 @@ class FrankaStudioController:
                 "detail": (
                     f"相机：{fr.device_name} ({fr.serial}) · 外参：{self.realsense.extrinsic_path.name}"
                     + (" [模板外参]" if self.realsense.extrinsic_is_template else " [标定外参]")
+                    + f" · 桌高：{self.realsense.table_z_in_base:.3f} m"
                     + f"\n原始帧已归档：{cap_dir}"
                 ),
             },
         )
 
+        # P1-01: Pass table_z_in_base directly so perception & SceneGraph share exact tabletop height
         sg, _raw = perceive_to_scene_graph(
             obs,
             scene_id=scene_id,
+            table_z_in_base=self.realsense.table_z_in_base,
             use_sam=bool(use_sam),
             use_depth_fallback=True,
             save_cloud_dir=cap_dir / "clouds",
         )
-        sg.table_height_m = round(float(self.realsense.table_z_in_base), 5)
 
-        with self._env_lock:
+        sg.robot_state_source = "sim_assumption"
+        with self._replace_scene():
             if self.env is not None:
                 self.env.close()
             self.preset = f"real2sim:{scene_id}"
@@ -660,9 +675,33 @@ class FrankaStudioController:
             **self.get_status(),
         }
 
+    @contextmanager
+    def _replace_scene(self):
+        # Cancel before waiting on a live RPC holding _env_lock. Never acquire
+        # _env_lock while holding _state_lock (the worker uses the inverse order).
+        with self._switch_lock:
+            with self._state_lock:
+                self._switching = True
+                self._cancel_event.set()
+                if self.env is not None:
+                    self.env.stop()
+            try:
+                with self._env_lock, self._state_lock:
+                    self._scene_generation += 1
+                    yield
+                    if self._estop_latched:
+                        self.env.stop()
+                        self.status_phase = "estop"
+                        self.status_text = "急停已锁存，需显式解除"
+            finally:
+                with self._state_lock:
+                    self._switching = False
+
     def load_preset(self, preset: str) -> dict[str, Any]:
-        with self._env_lock:
+        # P1-14: Bump scene generation and cancel any stale background worker before switching scene
+        with self._replace_scene():
             if self.env is not None:
+                self.env.stop()
                 self.env.close()
             self.preset = preset
             self.scene = make_preset_scene(preset)
@@ -697,8 +736,9 @@ class FrankaStudioController:
         rgb = raw.get("rgb")
         if rgb is not None:
             self.real_rgb_jpeg = self._encode_jpeg(rgb, "cam_real_rgb")
-        with self._env_lock:
+        with self._replace_scene():
             if self.env is not None:
+                self.env.stop()
                 self.env.close()
             self.preset = f"npz:{p.name}"
             self.scene = sg
@@ -721,17 +761,28 @@ class FrankaStudioController:
     # ---------- Status & Skills ----------
 
     def get_status(self) -> dict[str, Any]:
-        st = self.env.get_state() if self.env is not None else None
-        obj_live = {}
-        if self.env is not None:
-            for oid in self.env.get_object_names():
-                p = self.env.get_object_pos(oid)
-                obj_live[oid] = [round(float(v), 4) for v in p]
+        with self._env_lock, self._state_lock:
+            st = self.env.get_state() if self.env is not None else None
+            obj_live = {}
+            safety_rej = int(self.env.safety_rejects) if self.env is not None else 0
+            if self.env is not None:
+                for oid in self.env.get_object_names():
+                    p = self.env.get_object_pos(oid)
+                    obj_live[oid] = [round(float(v), 4) for v in p]
+            scene_dict = self.scene.to_dict()
+            preset = self.preset
+            busy = self._busy
+            phase = self.status_phase
+            status_text = self.status_text
+            estop_latched = self._estop_latched
+            scene_gen = self._scene_generation
         return {
-            "busy": self._busy,
-            "phase": self.status_phase,
-            "status_text": self.status_text,
-            "preset": self.preset,
+            "busy": busy,
+            "estop_latched": estop_latched,
+            "scene_generation": scene_gen,
+            "phase": phase,
+            "status_text": status_text,
+            "preset": preset,
             "active_camera": self.active_camera,
             "has_real_rgb": (self.real_rgb_jpeg is not None) or (self.realsense.get_latest_frame() is not None),
             "realsense": self.realsense.get_status(),
@@ -741,7 +792,7 @@ class FrankaStudioController:
             "model": self.backend_model,
             "reasoning_effort": self.codex_reasoning_effort,
             "fast_mode": self.codex_fast_mode,
-            "scene": self.scene.to_dict(),
+            "scene": scene_dict,
             "objects_live": obj_live,
             "robot": None
             if st is None
@@ -750,7 +801,7 @@ class FrankaStudioController:
                 "tcp_xyz": [round(float(v), 4) for v in st.tcp_pose_base[:3, 3]],
                 "gripper_mm": round(float(st.gripper_width_m * 1000.0), 1),
                 "is_grasped": bool(st.gripper_is_grasped),
-                "safety_rejects": int(self.env.safety_rejects) if self.env is not None else 0,
+                "safety_rejects": safety_rej,
             },
             "skills_count": len(self.registry.list_skills(active_only=True)),
         }
@@ -774,23 +825,37 @@ class FrankaStudioController:
         return out
 
     def estop(self) -> dict[str, Any]:
-        if self.env is not None:
-            self.env.stop()
-        self.status_phase = "estop"
-        self.status_text = "已触发急停 E-STOP（点击重置场景恢复）"
+        # P0-06: Latch E-STOP and cancel active task token so evolution completion can NEVER auto-clear it
+        with self._state_lock:
+            self._estop_latched = True
+            self._cancel_event.set()
+            self.status_phase = "estop"
+            self.status_text = "已触发仿真停止 E-STOP（锁存中，点击解除急停恢复）"
+            if self.env is not None:
+                self.env.stop()
         self.emit(
             "thinking",
             {
                 "phase": "ESTOP",
-                "title": "触发紧急停止（E-STOP）",
-                "detail": "已立即锁定当前关节目标并中止正在执行的动作。",
+                "title": "触发仿真急停（E-STOP 已锁存）",
+                "detail": "已立即锁定当前关节目标、取消进行中的评估与执行任务。需显式解除急停后方可继续。",
             },
         )
         return self.get_status()
 
+    def clear_estop(self) -> dict[str, Any]:
+        with self._state_lock:
+            self._estop_latched = False
+            if self.status_phase == "estop":
+                self.status_phase = "idle"
+                self.status_text = "已解除急停 · 等待自然语言指令"
+            if self.env is not None:
+                self.env.clear_estop()
+        return self.get_status()
+
     # ---------- Natural Language Command Execution ----------
 
-    def _resolve_target_and_intent(self, text: str) -> tuple[str, str | None]:
+    def _resolve_target_and_intent(self, text: str, scene: SceneGraph) -> tuple[str, str | None]:
         t = text.strip().lower()
         if any(k in t for k in ("重置", "reset", "复位", "恢复", "reload")):
             return "reset", None
@@ -800,7 +865,7 @@ class FrankaStudioController:
             intent = "grasp"
 
         # Match target object by id, color, type, or Chinese keyword
-        objs = self.scene.objects
+        objs = scene.objects
         if not objs:
             return intent, None
         for o in objs:
@@ -849,21 +914,34 @@ class FrankaStudioController:
         cmd = command.strip()
         if not cmd:
             return {"ok": False, "error": "指令不能为空"}
-        if self._busy:
-            return {"ok": False, "error": "当前正在执行上一条任务，请稍候或点击急停"}
-        if backend:
-            self.backend_kind = backend
-        if model is not None:
-            self.backend_model = model
-        if reasoning_effort is not None:
-            self.codex_reasoning_effort = str(reasoning_effort)
-        if fast_mode is not None:
-            self.codex_fast_mode = bool(fast_mode)
 
-        self._busy = True
+        with self._state_lock:
+            if self._busy or self._switching:
+                return {"ok": False, "error": "当前正在执行上一条任务，请稍候或点击急停"}
+            if self._estop_latched:
+                return {"ok": False, "error": "当前处于 E-STOP 锁存状态，请先点击“解除急停”解除急停"}
+            if backend:
+                self.backend_kind = backend
+            if model is not None:
+                self.backend_model = model
+            if reasoning_effort is not None:
+                self.codex_reasoning_effort = str(reasoning_effort)
+            if fast_mode is not None:
+                self.codex_fast_mode = bool(fast_mode)
+
+            self._busy = True
+            cancel_evt = threading.Event()
+            self._cancel_event = cancel_evt
+            scene_gen = self._scene_generation
+            scene_snap = deepcopy(self.scene)
+            b_kind = self.backend_kind
+            b_model = self.backend_model
+            c_effort = self.codex_reasoning_effort
+            c_fast = self.codex_fast_mode
+
         self._worker_thr = threading.Thread(
             target=self._run_command_worker,
-            args=(cmd, self.backend_kind, self.backend_model, self.codex_reasoning_effort, self.codex_fast_mode),
+            args=(cmd, b_kind, b_model, c_effort, c_fast, scene_gen, cancel_evt, scene_snap),
             daemon=True,
         )
         self._worker_thr.start()
@@ -871,19 +949,31 @@ class FrankaStudioController:
             "ok": True,
             "accepted": True,
             "command": cmd,
-            "backend": self.backend_kind,
-            "model": self.backend_model,
-            "reasoning_effort": self.codex_reasoning_effort if self.backend_kind == "codex" else None,
-            "fast_mode": self.codex_fast_mode if self.backend_kind == "codex" else None,
+            "backend": b_kind,
+            "model": b_model,
+            "reasoning_effort": c_effort if b_kind == "codex" else None,
+            "fast_mode": c_fast if b_kind == "codex" else None,
         }
 
-    def _execute_code_live_in_studio(self, code: str, target_id: str, params: dict[str, Any] | None = None) -> SkillOutcome:
+    def _task_aborted(self, scene_gen: int, cancel_evt: threading.Event) -> bool:
+        with self._state_lock:
+            return bool(self._estop_latched or cancel_evt.is_set() or scene_gen != self._scene_generation)
+
+    def _execute_code_live_in_studio(
+        self,
+        code: str,
+        target_id: str,
+        params: dict[str, Any] | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> SkillOutcome:
         violations = validate_skill_code(code)
         if violations:
             return SkillOutcome(ok=False, fail_code="sandbox_violation", message="; ".join(violations))
         with self._env_lock:
             assert self.env is not None
-            # Sync live object positions into a fresh SceneGraph snapshot before executing
+            if self.env.estop_latched or (cancel_event is not None and cancel_event.is_set()):
+                return SkillOutcome(ok=False, fail_code="estop", message="Execution blocked by latched E-STOP")
             sg_live = deepcopy(self.scene)
             for o in sg_live.objects:
                 try:
@@ -891,9 +981,18 @@ class FrankaStudioController:
                     o.pose_wxyz = [float(v) for v in T_to_pose_wxyz(T_o)]
                 except KeyError:
                     pass
-            ns: dict[str, Any] = {"__builtins__": _safe_builtins(), "__name__": "studio_live_skill"}
-            exec(compile(code, "<studio_live_skill>", "exec"), ns, ns)  # noqa: S102
-            out: SkillOutcome = ns["execute"](RobotAPI(self.env), sg_live, target_id, dict(params or {}))
+            # P0-05: Execute untrusted policy inside isolated RPC subprocess instead of in-process exec()
+            out = execute_skill_isolated_rpc(
+                code,
+                self.env,
+                sg_live,
+                target_id,
+                dict(params or {}),
+                timeout_s=45.0,
+                cancel_event=cancel_event,
+            )
+            if self.env.estop_latched and not (cancel_event and cancel_event.is_set()):
+                self.estop()
             self.refresh_cameras(force=True)
             return out
 
@@ -904,64 +1003,95 @@ class FrankaStudioController:
         model: str,
         reasoning_effort: str,
         fast_mode: bool,
+        scene_gen: int,
+        cancel_evt: threading.Event,
+        scene_snap: SceneGraph,
     ) -> None:
+        def emit_current(kind, payload):
+            with self._state_lock:
+                if not self._task_aborted(scene_gen, cancel_evt):
+                    self.emit(kind, payload)
+
+        def set_phase(phase, text):
+            with self._state_lock:
+                if not self._task_aborted(scene_gen, cancel_evt):
+                    self.status_phase, self.status_text = phase, text
+
         try:
             evt_meta: dict[str, Any] = {"text": cmd, "backend": backend, "model": model}
             if backend == "codex":
                 evt_meta["reasoning_effort"] = reasoning_effort
                 evt_meta["fast_mode"] = fast_mode
-            self.emit("user_command", evt_meta)
-            self.status_phase = "thinking"
-            self.status_text = f"正在解析指令：{cmd}"
+            emit_current("user_command", evt_meta)
+            set_phase("thinking", f"正在解析指令：{cmd}")
 
-            intent, target_id = self._resolve_target_and_intent(cmd)
+            intent, target_id = self._resolve_target_and_intent(cmd, scene_snap)
             if intent == "reset":
-                self.load_preset(self.preset)
-                self.emit("result", {"ok": True, "message": f"场景 {self.preset} 已重置完成。"})
+                with self._switch_lock:
+                    if not self._task_aborted(scene_gen, cancel_evt):
+                        self.load_preset(self.preset)
+                        with self._state_lock:
+                            if not self._estop_latched:
+                                self.emit("result", {"ok": True, "message": f"场景 {self.preset} 已重置完成。"})
                 return
 
             if target_id is None:
-                self.emit("thinking", {"phase": "LA_PARSE", "title": "未找到目标物体", "detail": "当前场景中没有可操作物体。"})
-                self.emit("result", {"ok": False, "message": "未找到目标物体"})
+                emit_current("thinking", {"phase": "LA_PARSE", "title": "未找到目标物体", "detail": "当前场景中没有可操作物体。"})
+                emit_current("result", {"ok": False, "message": "未找到目标物体"})
                 return
 
-            obj = next(o for o in self.scene.objects if o.id == target_id)
-            self.emit(
+            obj = next((o for o in scene_snap.objects if o.id == target_id), None)
+            if obj is None:
+                emit_current("result", {"ok": False, "message": f"目标物体 {target_id} 不存在"})
+                return
+
+            emit_current(
                 "thinking",
                 {
                     "phase": "LA_PARSE",
                     "title": f"任务理解：intent={intent} · 目标={target_id}",
                     "detail": (
                         f"锁定物体 `{obj.id}`（几何={obj.geometry}，尺寸={[round(v*100,1) for v in obj.dimensions]} cm，"
-                        f"空心={obj.hollow}，静态障碍数={len(self.scene.obstacles)}）。"
+                        f"空心={obj.hollow}，静态障碍数={len(scene_snap.obstacles)}）。"
                     ),
                 },
             )
 
+            if self._task_aborted(scene_gen, cancel_evt):
+                return
+
             # Direct push primitive shortcut
             if intent == "push":
-                sk_push = self.registry.get_skill("push")
-                assert sk_push is not None
-                self.status_phase = "executing"
-                self.status_text = f"执行推动原语 push → {target_id}"
-                self.emit(
+                matches = self.registry.retrieve_for_task(scene_snap, target_id, "push")
+                if not matches:
+                    set_phase("idle", "没有适用于当前场景的推动技能")
+                    emit_current("result", {"ok": False, "message": "没有适用的推动技能"})
+                    return
+                sk_push = matches[0]
+                set_phase("executing", f"执行推动原语 push → {target_id}")
+                emit_current(
                     "thinking",
                     {
                         "phase": "EXEC_LIVE",
-                        "title": "检索命中原子技能：push v1.0",
+                        "title": f"检索命中推动技能：{sk_push.skill_name} v{sk_push.version}",
                         "detail": "调用安全闭指平面推动技能，将物体沿 -Y 方向推离。",
                         "code": sk_push.read_code(),
                     },
                 )
-                out = self._execute_code_live_in_studio(sk_push.read_code(), target_id, {"direction_xy": [0.0, -1.0], "push_distance_m": 0.08})
-                self.status_phase = "idle"
-                self.status_text = "执行完成" if out.ok else f"执行失败：{out.message}"
-                self.emit("result", {"ok": out.ok, "message": out.message, "skill": "push"})
+                out = self._execute_code_live_in_studio(
+                    sk_push.read_code(),
+                    target_id,
+                    {"direction_xy": [0.0, -1.0], "push_distance_m": 0.08},
+                    cancel_event=cancel_evt,
+                )
+                if not self._task_aborted(scene_gen, cancel_evt):
+                    set_phase("idle", "执行完成" if out.ok else f"执行失败：{out.message}")
+                emit_current("result", {"ok": out.ok, "message": out.message, "skill": sk_push.skill_name})
                 return
 
             # Grasp flow: Step 1 -> Retrieve existing skills
-            retrieved = self.registry.retrieve_for_grasp(self.scene, target_id)
-            self.emit(
+            retrieved = self.registry.retrieve_for_grasp(scene_snap, target_id)
+            emit_current(
                 "thinking",
                 {
                     "phase": "SKILL_RETRIEVE",
@@ -971,8 +1101,7 @@ class FrankaStudioController:
             )
 
             # Step 2 -> Run SkyDiscover-style retrieval + multi-branch evolution
-            self.status_phase = "evolving"
-            self.status_text = f"MuJoCo 沙盒评估与自进化中（后端：{backend}）..."
+            set_phase("evolving", f"MuJoCo 沙盒评估与自进化中（后端：{backend}）...")
             llm = self._make_llm_backend(
                 backend,
                 model,
@@ -986,14 +1115,19 @@ class FrankaStudioController:
                 n_branches=2,
                 n_perturbations=1,
             )
-            evo = engine.run(cmd, deepcopy(self.scene), target_id, auto_register=True)
+            evo = engine.run(cmd, deepcopy(scene_snap), target_id, auto_register=True, cancel_event=cancel_evt,
+                             publish_lock=self._state_lock)
+
+            # P0-06 & P1-14: If E-STOP or scene switch happened during evolution, abort cleanly!
+            if self._task_aborted(scene_gen, cancel_evt) or evo.cancelled:
+                return
 
             # Stream every evaluated candidate in the archive as rich thinking cards
             for c in evo.archive:
                 rep = c.eval_report
                 tag = "SIM_EVAL" if c.round_idx == 0 else "LLM_EVOLVE"
                 verdict = "通过" if rep.ok else "未通过"
-                self.emit(
+                emit_current(
                     "thinking",
                     {
                         "phase": tag,
@@ -1009,13 +1143,16 @@ class FrankaStudioController:
                 )
 
             if not evo.ok or evo.best_candidate is None:
-                self.status_phase = "idle"
-                self.status_text = "仿真验证未通过（已阻止上机）"
-                self.emit("result", {"ok": False, "message": "所有候选策略在 MuJoCo 门控中均未通过，已安全中止。"})
+                set_phase("idle", "仿真验证未通过（已阻止上机）")
+                emit_current("result", {"ok": False, "message": "所有候选策略在 MuJoCo 门控中均未通过，已安全中止。"})
                 return
 
+            if evo.evolved and evo.registered_record is not None and evo.registered_record.status != "active":
+                set_phase("idle", "新技能等待历史回归审核")
+                emit_current("result", {"ok": False, "message": "pending_review"})
+                return
             if evo.evolved and evo.registered_record is not None:
-                self.emit(
+                emit_current(
                     "thinking",
                     {
                         "phase": "SKILL_REGISTER",
@@ -1024,26 +1161,35 @@ class FrankaStudioController:
                     },
                 )
 
+            if self._task_aborted(scene_gen, cancel_evt):
+                return
+
             # Step 3 -> Execute winning skill live in the Studio MuJoCo camera view!
-            self.status_phase = "executing"
-            self.status_text = f"正在实时执行胜出策略：{evo.selected_skill_name} v{evo.selected_version}"
-            self.emit(
+            set_phase("executing", f"正在实时执行胜出策略：{evo.selected_skill_name} v{evo.selected_version}")
+            emit_current(
                 "thinking",
                 {
                     "phase": "EXEC_LIVE",
                     "title": f"开始实时执行：{evo.selected_skill_name} v{evo.selected_version}",
-                    "detail": "通过安全门控，正在驱动 Franka 机械臂执行并同步推送实时摄像头画面...",
+                    "detail": "通过安全门控，正在隔离进程中运行策略并同步推送实时摄像头画面...",
                 },
             )
-            # Reset live scene before playing back winning skill cleanly
             with self._env_lock:
+                if self._task_aborted(scene_gen, cancel_evt):
+                    return
                 assert self.env is not None
-                self.env.reset(Q_READY, gripper_width_m=0.08)
+                # NEVER pass clear_estop=True here — latched E-STOP must block execution!
+                self.env.reset(Q_READY, gripper_width_m=0.08, clear_estop=False)
                 self.refresh_cameras(force=True)
-            out = self._execute_code_live_in_studio(evo.best_candidate.code, target_id)
-            self.status_phase = "idle"
-            self.status_text = f"完成：{evo.selected_skill_name}（{'成功' if out.ok else out.message}）"
-            self.emit(
+            out = self._execute_code_live_in_studio(
+                evo.best_candidate.code,
+                target_id,
+                cancel_event=cancel_evt,
+            )
+            with self._state_lock:
+                if not self._estop_latched and scene_gen == self._scene_generation:
+                    set_phase("idle", f"完成：{evo.selected_skill_name}（{'成功' if out.ok else out.message}）")
+            emit_current(
                 "result",
                 {
                     "ok": out.ok,
@@ -1054,9 +1200,10 @@ class FrankaStudioController:
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            self.status_phase = "idle"
-            self.status_text = f"错误：{exc}"
-            self.emit(
+            with self._state_lock:
+                if not self._estop_latched:
+                    set_phase("idle", f"错误：{exc}")
+            emit_current(
                 "thinking",
                 {
                     "phase": "ERROR",
@@ -1064,6 +1211,7 @@ class FrankaStudioController:
                     "detail": str(exc),
                 },
             )
-            self.emit("result", {"ok": False, "message": f"{type(exc).__name__}: {exc}"})
+            emit_current("result", {"ok": False, "message": f"{type(exc).__name__}: {exc}"})
         finally:
-            self._busy = False
+            with self._state_lock:
+                self._busy = False

@@ -73,7 +73,7 @@ def test_p2_dual_llm_backends_factory_and_codex_command(tmp_path: Path):
 
 def test_p2_skill_retrieval_passes_standard_block_and_hollow_cup_zero_llm_calls(tmp_path: Path):
     lib_copy = tmp_path / "skill_library"
-    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy)
+    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy, ignore=shutil.ignore_patterns("*.db*"))
     registry = SkillRegistry(lib_copy)
     mock_llm = MockLLMBackend(lambda _sys, _usr: "{}")
     engine = SelfEvolutionEngine(registry, mock_llm, max_rounds=3, n_branches=2, n_perturbations=1)
@@ -127,7 +127,7 @@ def test_p2_multibranch_self_evolution_solves_wall_blocked_grasp_and_reuses_skil
     Best branch passes perturbations, gets persisted in SkillRegistry, and is reused with 0 LLM calls.
     """
     lib_copy = tmp_path / "skill_library"
-    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy)
+    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy, ignore=shutil.ignore_patterns("*.db*"))
     registry = SkillRegistry(lib_copy)
 
     # Block at y=0.00 (half-width 2.2cm) next to a tall wall at y=+0.088 (half-thick 1.8cm -> face at y=+0.070)

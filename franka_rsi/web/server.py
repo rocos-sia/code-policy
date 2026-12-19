@@ -1,6 +1,9 @@
 """Threaded HTTP + SSE + MJPEG Web Studio server for Franka-GPT (zero external web dependencies)."""
+
 from __future__ import annotations
 
+import base64
+import secrets
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -21,12 +24,41 @@ class ReuseThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def make_handler(ctrl: FrankaStudioController):
+def _authorized_path(value: str, roots, suffixes):
+    path = Path(value).resolve()
+    if path.suffix.lower() not in suffixes or not any(path.is_relative_to(root.resolve()) for root in roots):
+        raise ValueError("Path outside authorized data directories")
+    return str(path)
+
+
+def make_handler(ctrl: FrankaStudioController, password: str):
+    expected = b"Basic " + base64.b64encode(f"studio:{password}".encode())
+    project = STATIC_DIR.parents[2]
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt: str, *args) -> None:  # noqa: A002
             pass
+
+        def _authorized(self):
+            host = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            if (
+                host.split(":")[0] not in {"127.0.0.1", "localhost"}
+                or (origin is not None and origin != "http://" + host)
+                or self.headers.get("Sec-Fetch-Site") == "cross-site"
+            ):
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return False
+            if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+                self.send_response(HTTPStatus.UNAUTHORIZED)
+                self.send_header("WWW-Authenticate", 'Basic realm="Franka Studio"')
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return False
+            return True
 
         def _send_json(self, payload: dict | list, status: int = HTTPStatus.OK) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -41,10 +73,14 @@ def make_handler(ctrl: FrankaStudioController):
             n = int(self.headers.get("Content-Length", "0") or 0)
             if n <= 0:
                 return {}
+            if n > 1_048_576:
+                raise ValueError(f"Request body too large ({n} bytes > 1 MiB)")
             raw = self.rfile.read(n).decode("utf-8")
             return json.loads(raw) if raw.strip() else {}
 
         def do_GET(self) -> None:  # noqa: N802
+            if not self._authorized():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
@@ -98,8 +134,7 @@ def make_handler(ctrl: FrankaStudioController):
                         jpg = ctrl.get_camera_jpeg(cam)
                         header = (
                             b"--frame\r\n"
-                            b"Content-Type: image/jpeg\r\n"
-                            + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
+                            b"Content-Type: image/jpeg\r\n" + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
                         )
                         self.wfile.write(header + jpg + b"\r\n")
                         self.wfile.flush()
@@ -137,9 +172,13 @@ def make_handler(ctrl: FrankaStudioController):
             self.send_error(HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._authorized():
+                return
             path = urlparse(self.path).path
             try:
                 body = self._read_json()
+                if not isinstance(body, dict):
+                    raise ValueError("Expected a JSON object")
             except Exception as exc:  # noqa: BLE001
                 self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
                 return
@@ -165,7 +204,10 @@ def make_handler(ctrl: FrankaStudioController):
 
             if path == "/api/load_npz":
                 try:
-                    st = ctrl.load_npz_scene(str(body.get("npz_path", "")))
+                    npz = _authorized_path(
+                        str(body.get("npz_path", "")), [project / "datasets", ctrl._capture_root], {".npz"}
+                    )
+                    st = ctrl.load_npz_scene(npz)
                     self._send_json({"ok": True, **st})
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
@@ -208,7 +250,8 @@ def make_handler(ctrl: FrankaStudioController):
                     ext_path = body.get("extrinsic_path")
                     tz = body.get("table_z_in_base")
                     if ext_path:
-                        rs_st = ctrl.realsense.set_extrinsic(str(ext_path), table_z_in_base=tz)
+                        path = _authorized_path(str(ext_path), [project / "config"], {".txt", ".npy"})
+                        rs_st = ctrl.realsense.set_extrinsic(path, table_z_in_base=tz)
                     elif tz is not None:
                         ctrl.realsense.table_z_in_base = float(tz)
                         rs_st = ctrl.realsense.get_status()
@@ -224,6 +267,10 @@ def make_handler(ctrl: FrankaStudioController):
                 self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT)
                 return
 
+            if path == "/api/clear_estop":
+                self._send_json({"ok": True, **ctrl.clear_estop()})
+                return
+
             if path == "/api/estop":
                 self._send_json({"ok": True, **ctrl.estop()})
                 return
@@ -235,7 +282,7 @@ def make_handler(ctrl: FrankaStudioController):
 
 def start_web_server(
     *,
-    host: str = "0.0.0.0",
+    host: str = "127.0.0.1",
     port: int = 8765,
     preset: str = "tabletop_mixed",
     skill_lib_dir: str | Path | None = None,
@@ -245,7 +292,12 @@ def start_web_server(
     auto_connect_realsense: bool = True,
     capture_root: str | Path | None = None,
     blocking: bool = True,
+    password: str | None = None,
 ) -> tuple[ReuseThreadingHTTPServer, FrankaStudioController]:
+    if host not in ("127.0.0.1", "localhost"):
+        raise ValueError("Studio HTTP requires a loopback host")
+    generated = not password
+    password = password or secrets.token_urlsafe(24)
     kw: dict = {
         "initial_preset": preset,
         "realsense_serial": realsense_serial,
@@ -257,7 +309,13 @@ def start_web_server(
     if skill_lib_dir is not None:
         kw["skill_lib_dir"] = skill_lib_dir
     ctrl = FrankaStudioController(**kw)
-    srv = ReuseThreadingHTTPServer((host, int(port)), make_handler(ctrl))
+    try:
+        srv = ReuseThreadingHTTPServer((host, int(port)), make_handler(ctrl, password))
+    except BaseException:
+        ctrl.close()
+        raise
+    if generated:
+        print(f"[Franka-GPT Studio] Local login: studio / {password}", flush=True)
     if blocking:
         actual_port = srv.server_address[1]
         print(f"[Franka-GPT Studio] Running at http://127.0.0.1:{actual_port} (host={host})", flush=True)

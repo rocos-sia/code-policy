@@ -3,10 +3,12 @@
 Uses MuJoCo Menagerie's `franka_emika_panda/panda.xml` (or any auto-generated `world.xml`
 from P1 Real2Sim that includes Franka Panda) in the canonical `panda_link0` base frame.
 """
+
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import threading
 from typing import Any, Callable
 
 # Default to headless EGL offscreen rendering on Linux if unset
@@ -49,7 +51,7 @@ class MuJoCoEnv(RobotEnv):
         safety_layer=None,
         tcp_offset: float = DEFAULT_TCP_OFFSET,
         table_z_in_base: float = 0.0,
-        min_tcp_z_clear: float = 0.015,
+        min_tcp_z_clear: float = 0.028,
         joint_margin_rad: float = float(np.radians(5.0)),
         max_dq_step: float = 0.04,
         sim_substeps: int = 10,
@@ -66,19 +68,31 @@ class MuJoCoEnv(RobotEnv):
         self.safety_layer = safety_layer
 
         self.arm_qpos_ids = np.array(
-            [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)] for n in ARM_JOINT_NAMES],
+            [
+                self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)]
+                for n in ARM_JOINT_NAMES
+            ],
             dtype=int,
         )
         self.arm_qvel_ids = np.array(
-            [self.model.jnt_dofadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)] for n in ARM_JOINT_NAMES],
+            [
+                self.model.jnt_dofadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)]
+                for n in ARM_JOINT_NAMES
+            ],
             dtype=int,
         )
         self.finger_qpos_ids = np.array(
-            [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)] for n in FINGER_JOINT_NAMES],
+            [
+                self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)]
+                for n in FINGER_JOINT_NAMES
+            ],
             dtype=int,
         )
         self.finger_qvel_ids = np.array(
-            [self.model.jnt_dofadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)] for n in FINGER_JOINT_NAMES],
+            [
+                self.model.jnt_dofadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)]
+                for n in FINGER_JOINT_NAMES
+            ],
             dtype=int,
         )
         self.hand_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "hand")
@@ -89,8 +103,9 @@ class MuJoCoEnv(RobotEnv):
         )
         self.grip_act_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "actuator8")
 
-        # Separate scratch MjData for collision-checking arbitrary candidate `q` without perturbing live sim
+        # Separate scratch MjData + lock for thread-safe collision checks without perturbing live sim
         self._chk_data = mujoco.MjData(self.model)
+        self._chk_lock = threading.Lock()
         self._robot_body_ids = self._collect_robot_bodies()
         self._hand_body_ids = {
             mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, n)
@@ -103,19 +118,25 @@ class MuJoCoEnv(RobotEnv):
             if b not in self._robot_body_ids and int(self.model.body_jntnum[b]) == 0
         }
 
-        self.ik = ik_solver if ik_solver is not None else PinIKSolver(
-            joint_margin_rad=self.joint_margin_rad,
-            collision_fn=self.check_collision,
+        self.ik = (
+            ik_solver
+            if ik_solver is not None
+            else PinIKSolver(
+                joint_margin_rad=self.joint_margin_rad,
+                collision_fn=self.check_collision,
+            )
         )
         self.cmd_stream: list[dict[str, Any]] = []
         self.safety_rejects = 0
         self._stopped = False
+        self._estop_latched = False
         self._grip_cmd_width = 0.08
         self._grip_force_n = 0.0
+        self.grip_force_scale = 1.0
         self._renderer: mujoco.Renderer | None = None
         self._renderer_hw: tuple[int, int] | None = None
         self.on_step_callback: Callable[["MuJoCoEnv"], None] | None = None
-        self.reset(Q_READY, gripper_width_m=0.08)
+        self.reset(Q_READY, gripper_width_m=0.08, clear_estop=True)
 
     def _collect_robot_bodies(self) -> set[int]:
         ids = {self.link0_body_id}
@@ -128,7 +149,22 @@ class MuJoCoEnv(RobotEnv):
                     changed = True
         return ids
 
-    def reset(self, q: np.ndarray = Q_READY, gripper_width_m: float = 0.08) -> RobotState:
+    @property
+    def estop_latched(self) -> bool:
+        return bool(self._estop_latched)
+
+    def clear_estop(self) -> None:
+        """Explicit operator recovery clearing a latched E-STOP."""
+        self._estop_latched = False
+        self._stopped = False
+
+    def reset(
+        self,
+        q: np.ndarray = Q_READY,
+        gripper_width_m: float = 0.08,
+        *,
+        clear_estop: bool = False,
+    ) -> RobotState:
         mujoco.mj_resetData(self.model, self.data)
         q = np.asarray(q, dtype=float).reshape(7)
         half_w = float(np.clip(gripper_width_m, 0.0, 0.08)) * 0.5
@@ -139,7 +175,12 @@ class MuJoCoEnv(RobotEnv):
         self.data.ctrl[self.grip_act_id] = self._width_to_ctrl(gripper_width_m)
         self._grip_cmd_width = float(np.clip(gripper_width_m, 0.0, 0.08))
         self._grip_force_n = 0.0
-        self._stopped = False
+        # P0-06: reset() MUST NOT silently clear a latched E-STOP unless clear_estop=True is explicit
+        if clear_estop:
+            self._estop_latched = False
+            self._stopped = False
+        else:
+            self._stopped = bool(self._estop_latched)
         self.cmd_stream.clear()
         self.safety_rejects = 0
         mujoco.mj_forward(self.model, self.data)
@@ -156,10 +197,11 @@ class MuJoCoEnv(RobotEnv):
 
     def fk_tcp(self, q: np.ndarray) -> np.ndarray:
         """Pure kinematic MuJoCo FK returning `T_{panda_link0 <- panda_hand_tcp}` without stepping live sim."""
-        self._chk_data.qpos[:] = self.data.qpos
-        self._chk_data.qpos[self.arm_qpos_ids] = np.asarray(q, dtype=float).reshape(7)
-        mujoco.mj_kinematics(self.model, self._chk_data)
-        return self._T_base_hand(self._chk_data) @ T_hand_tcp(self.tcp_offset)
+        with self._chk_lock:
+            self._chk_data.qpos[:] = self.data.qpos
+            self._chk_data.qpos[self.arm_qpos_ids] = np.asarray(q, dtype=float).reshape(7)
+            mujoco.mj_kinematics(self.model, self._chk_data)
+            return self._T_base_hand(self._chk_data) @ T_hand_tcp(self.tcp_offset)
 
     def check_collision(self, q: np.ndarray, *, check_floor: bool = True) -> bool:
         """Return True if candidate `q` violates joint margins, tabletop floor, SafetyLayer, or MuJoCo contact."""
@@ -176,33 +218,34 @@ class MuJoCoEnv(RobotEnv):
             if why:
                 return True
 
-        self._chk_data.qpos[:] = self.data.qpos
-        self._chk_data.qpos[self.arm_qpos_ids] = q
-        mujoco.mj_forward(self.model, self._chk_data)
+        with self._chk_lock:
+            self._chk_data.qpos[:] = self.data.qpos
+            self._chk_data.qpos[self.arm_qpos_ids] = q
+            mujoco.mj_forward(self.model, self._chk_data)
 
-        if check_floor:
-            T_tcp = self._T_base_hand(self._chk_data) @ T_hand_tcp(self.tcp_offset)
-            if float(T_tcp[2, 3]) < self.table_z_in_base + self.min_tcp_z_clear:
-                return True
+            if check_floor:
+                T_tcp = self._T_base_hand(self._chk_data) @ T_hand_tcp(self.tcp_offset)
+                if float(T_tcp[2, 3]) < self.table_z_in_base + self.min_tcp_z_clear:
+                    return True
 
-        # Check robot self-collision or robot-vs-static-world/floor penetration (> 2 mm)
-        for i in range(self._chk_data.ncon):
-            c = self._chk_data.contact[i]
-            if c.dist >= -0.002:
-                continue
-            b1 = int(self.model.geom_bodyid[c.geom1])
-            b2 = int(self.model.geom_bodyid[c.geom2])
-            r1 = b1 in self._robot_body_ids
-            r2 = b2 in self._robot_body_ids
-            if r1 and r2:
-                # Ignore internal gripper finger-to-finger / finger-to-hand contacts during grasping
-                if b1 in self._hand_body_ids and b2 in self._hand_body_ids:
+            # Check robot self-collision or robot-vs-static-world/floor penetration (> 2 mm)
+            for i in range(self._chk_data.ncon):
+                c = self._chk_data.contact[i]
+                if c.dist >= -0.002:
                     continue
-                return True
-            if (r1 or r2) and (b1 in self._static_world_body_ids or b2 in self._static_world_body_ids):
-                # Penetrating worldbody (floor/table/static walls/obstacles)
-                return True
-        return False
+                b1 = int(self.model.geom_bodyid[c.geom1])
+                b2 = int(self.model.geom_bodyid[c.geom2])
+                r1 = b1 in self._robot_body_ids
+                r2 = b2 in self._robot_body_ids
+                if r1 and r2:
+                    # Ignore internal gripper finger-to-finger / finger-to-hand contacts during grasping
+                    if b1 in self._hand_body_ids and b2 in self._hand_body_ids:
+                        continue
+                    return True
+                if (r1 or r2) and (b1 in self._static_world_body_ids or b2 in self._static_world_body_ids):
+                    # Penetrating worldbody (floor/table/static walls/obstacles)
+                    return True
+            return False
 
     def get_object_names(self) -> list[str]:
         """List dynamic (freejoint) scene object body names in the loaded MuJoCo model."""
@@ -228,12 +271,25 @@ class MuJoCoEnv(RobotEnv):
         """Return 3D position `[x, y, z]` of `obj_id` in `panda_link0` base frame."""
         return self.get_object_pose(obj_id)[:3, 3].copy()
 
+    def holds_object(self, target_id: str) -> bool:
+        """Both fingers must contact the same dynamic target."""
+        if target_id not in self.get_object_names():
+            return False
+        target = self.model.body(target_id).id
+        fingers = {self.model.body(name).id for name in ("left_finger", "right_finger")}
+        contacts = set()
+        for c in self.data.contact:
+            bodies = set(self.model.geom_bodyid[[c.geom1, c.geom2]])
+            if target in bodies and c.dist <= 0:
+                contacts.update(bodies & fingers)
+        return contacts == fingers
+
     def get_state(self) -> RobotState:
         q = self.data.qpos[self.arm_qpos_ids].copy()
         dq = self.data.qvel[self.arm_qvel_ids].copy()
         T_tcp = self._T_base_hand(self.data) @ T_hand_tcp(self.tcp_offset)
         width_m = float(np.sum(self.data.qpos[self.finger_qpos_ids]))
-        is_grasped = (self._grip_cmd_width < 0.015) and (width_m > 0.004)
+        is_grasped = width_m > 0.002 and any(self.holds_object(oid) for oid in self.get_object_names())
         tau_ext = self.data.qfrc_constraint[self.arm_qvel_ids].copy()
         return RobotState(
             timestamp=float(self.data.time),
@@ -279,6 +335,8 @@ class MuJoCoEnv(RobotEnv):
             self._renderer = None
 
     def _step_control(self, q_cmd: np.ndarray, grip_width_m: float, substeps: int | None = None) -> None:
+        if self.estop_latched:
+            return
         q_cmd = np.asarray(q_cmd, dtype=float).reshape(7)
         self.data.ctrl[self.arm_act_ids] = q_cmd
         self.data.ctrl[self.grip_act_id] = self._width_to_ctrl(grip_width_m)
@@ -290,22 +348,49 @@ class MuJoCoEnv(RobotEnv):
                 "gripper_width_m": round(self._grip_cmd_width, 5),
             }
         )
-        n = self.sim_substeps if substeps is None else max(1, int(substeps))
-        # Scale finger closing force to Menagerie's 15 g finger slide limits (avoids blowing past q=0 stop)
-        closing_f = -0.18 * self._grip_force_n if self._grip_cmd_width < 0.015 and self._grip_force_n > 0.0 else 0.0
-        for _ in range(n):
-            # Mirror Franka FCI's internal 1 kHz gravity & Coriolis compensation
-            self.data.qfrc_applied[self.arm_qvel_ids] = self.data.qfrc_bias[self.arm_qvel_ids]
-            # Mirror Franka Hand constant grasp force during closing (compensates Menagerie's weak near-zero spring)
-            self.data.qfrc_applied[self.finger_qvel_ids] = closing_f
-            mujoco.mj_step(self.model, self.data)
-        if self.on_step_callback is not None:
+        self.step_sim(self.sim_substeps if substeps is None else substeps)
+        if not self.estop_latched and self.on_step_callback is not None:
             self.on_step_callback(self)
 
+    def _physics_step(self) -> None:
+        if self.estop_latched:
+            return
+        # P1-06: Scale finger closing force cleanly while enforcing hard physical stop at q_finger >= 0.0
+        base_closing_f = (
+            -0.18 * self._grip_force_n if self._grip_cmd_width < 0.015 and self._grip_force_n > 0.0 else 0.0
+        )
+        # Mirror Franka FCI's internal 1 kHz gravity & Coriolis compensation
+        self.data.qfrc_applied[self.arm_qvel_ids] = self.data.qfrc_bias[self.arm_qvel_ids]
+        # Ramp extra closing squeeze to zero near the q=0 mechanical stop so empty close never penetrates < 0
+        for q_idx, v_idx in zip(self.finger_qpos_ids, self.finger_qvel_ids):
+            qf = float(self.data.qpos[q_idx])
+            if base_closing_f < 0.0 and qf > 0.0005:
+                ramp = min(1.0, (qf - 0.0005) / 0.0015)
+                self.data.qfrc_applied[v_idx] = base_closing_f * ramp
+            else:
+                self.data.qfrc_applied[v_idx] = 0.0
+        mujoco.mj_step(self.model, self.data)
+        # Enforce mechanical end-stops [0.0, 0.04] m per finger (preventing negative width artifacts)
+        clamped = False
+        for q_idx, v_idx in zip(self.finger_qpos_ids, self.finger_qvel_ids):
+            if self.data.qpos[q_idx] < 0.0:
+                self.data.qpos[q_idx] = 0.0
+                if self.data.qvel[v_idx] < 0.0:
+                    self.data.qvel[v_idx] = 0.0
+                clamped = True
+            elif self.data.qpos[q_idx] > 0.04:
+                self.data.qpos[q_idx] = 0.04
+                if self.data.qvel[v_idx] > 0.0:
+                    self.data.qvel[v_idx] = 0.0
+                clamped = True
+        if clamped:
+            mujoco.mj_forward(self.model, self.data)
+
     def step_sim(self, n_steps: int = 1) -> None:
-        for _ in range(max(1, int(n_steps))):
-            self.data.qfrc_applied[self.arm_qvel_ids] = self.data.qfrc_bias[self.arm_qvel_ids]
-            mujoco.mj_step(self.model, self.data)
+        for _ in range(int(n_steps)):
+            if self.estop_latched:
+                return
+            self._physics_step()
 
     def check_ik(
         self,
@@ -347,8 +432,12 @@ class MuJoCoEnv(RobotEnv):
 
         # Brief settle
         for _ in range(5):
+            if self.estop_latched:
+                return MotionResult(ok=False, reason="estop", steps=n_steps)
             self._step_control(q_goal, self._grip_cmd_width)
 
+        if self.estop_latched:
+            return MotionResult(ok=False, reason="estop", steps=n_steps)
         T_goal = self.fk_tcp(q_goal)
         dp, dr = pose_error(T_goal, self.get_state().tcp_pose_base)
         return MotionResult(ok=True, reason="ok", final_tcp_err_m=dp, final_rot_err_rad=dr, steps=n_steps)
@@ -400,16 +489,20 @@ class MuJoCoEnv(RobotEnv):
             q_seed = q_i
 
         for idx, q_i in enumerate(waypoints, start=1):
-            if self._stopped:
+            if self._stopped or self._estop_latched:
                 return MotionResult(ok=False, reason="estop", steps=idx)
             self._step_control(q_i, self._grip_cmd_width)
         for _ in range(25):
+            if self._stopped or self._estop_latched:
+                return MotionResult(ok=False, reason="estop", steps=len(waypoints))
             self._step_control(waypoints[-1], self._grip_cmd_width)
             dp, dr = pose_error(T_goal, self.get_state().tcp_pose_base)
             if dp < 0.003 and dr < np.radians(1.5):
                 break
 
         dp, dr = pose_error(T_goal, self.get_state().tcp_pose_base)
+        if self.estop_latched:
+            return MotionResult(ok=False, reason="estop", steps=len(waypoints))
         ok = dp < 0.008 and dr < np.radians(3.0)
         return MotionResult(
             ok=ok,
@@ -420,16 +513,21 @@ class MuJoCoEnv(RobotEnv):
         )
 
     def set_gripper(self, width_m: float, force_n: float = 30.0) -> bool:
-        if self._stopped:
+        if self._stopped or self._estop_latched:
+            return False
+        if not (np.isfinite(width_m) and np.isfinite(force_n)) or float(force_n) < 0.0 or float(force_n) > 70.0:
             return False
         w = float(np.clip(width_m, 0.0, 0.08))
-        self._grip_force_n = float(np.clip(force_n, 0.0, 70.0)) if w < 0.015 else 0.0
+        self._grip_force_n = float(np.clip(force_n * self.grip_force_scale, 0.0, 70.0)) if w < 0.015 and force_n > 1.0 else 0.0
         q_hold = self.get_state().q
         for _ in range(25):
+            if self._stopped or self._estop_latched:
+                return False
             self._step_control(q_hold, w, substeps=8)
-        return True
+        return not self.estop_latched
 
     def stop(self) -> None:
         self._stopped = True
+        self._estop_latched = True
         q_now = self.data.qpos[self.arm_qpos_ids].copy()
         self.data.ctrl[self.arm_act_ids] = q_now

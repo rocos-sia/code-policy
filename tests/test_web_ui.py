@@ -1,7 +1,12 @@
 """Automated verification for Franka-GPT Visual Web Studio (HTTP, JPEG cameras, SSE thinking, NL commands)."""
+
 from __future__ import annotations
 
+import base64
+import http.client
 import json
+import socket
+from io import BytesIO
 from pathlib import Path
 import shutil
 import sys
@@ -19,8 +24,11 @@ if str(ULTRA_ROOT) not in sys.path:
     sys.path.insert(0, str(ULTRA_ROOT))
 
 
+AUTH = {"Authorization": "Basic " + base64.b64encode(b"studio:offline-test").decode()}
+
+
 def _get(url: str) -> tuple[int, bytes]:
-    with urllib.request.urlopen(url, timeout=5.0) as r:
+    with urllib.request.urlopen(urllib.request.Request(url, headers=AUTH), timeout=5.0) as r:
         return r.status, r.read()
 
 
@@ -28,7 +36,7 @@ def _post_json(url: str, body: dict) -> tuple[int, dict]:
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **AUTH},
         method="POST",
     )
     try:
@@ -38,9 +46,66 @@ def _post_json(url: str, body: dict) -> tuple[int, dict]:
         return e.code, json.loads(e.read().decode("utf-8"))
 
 
-def test_web_studio_cameras_nl_command_and_live_evolution(tmp_path: Path):
+def _offline_http_transport(monkeypatch):
+    """When TCP is prohibited, run the same HTTP handler over connected local streams."""
+    from franka_rsi.web import server
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM):
+            return
+    except PermissionError:
+        pass
+
+    class MemoryHTTP:
+        def __init__(self, handler):
+            self.handler = handler
+            self.request = BytesIO()
+            self.response = BytesIO()
+
+        def sendall(self, data):
+            self.request.write(data)
+
+        def makefile(self, mode):
+            peer = MemoryHTTP(None)
+            peer.request = self.response
+            peer.makefile = lambda *args: BytesIO(self.request.getvalue())
+            self.handler(peer, ("127.0.0.1", 0), None)
+            return BytesIO(self.response.getvalue())
+
+        def close(self):
+            pass
+
+    class LocalServer:
+        server_address = ("127.0.0.1", 8765)
+
+        def serve_forever(self):
+            pass
+
+        def shutdown(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    def construct(address, handler):
+        def connect(conn):
+            conn.sock = MemoryHTTP(handler)
+
+        monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
+        return LocalServer()
+
+    monkeypatch.setattr(server, "ReuseThreadingHTTPServer", construct)
+
+
+def test_web_studio_cameras_nl_command_and_live_evolution(tmp_path: Path, monkeypatch):
+    _offline_http_transport(monkeypatch)
+    from franka_rsi.agent import evolution_loop
+    from unittest.mock import Mock
+
+    gate = Mock(wraps=evolution_loop.evaluate_regression_gate)
+    monkeypatch.setattr(evolution_loop, "evaluate_regression_gate", gate)
     lib_copy = tmp_path / "skill_library"
-    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy)
+    shutil.copytree(DEFAULT_SKILL_LIB_DIR, lib_copy, ignore=shutil.ignore_patterns("*.db*"))
 
     srv, ctrl = start_web_server(
         host="127.0.0.1",
@@ -50,9 +115,17 @@ def test_web_studio_cameras_nl_command_and_live_evolution(tmp_path: Path):
         auto_connect_realsense=False,
         capture_root=tmp_path / "captures",
         blocking=False,
+        password="offline-test",
     )
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
+        import pytest
+
+        with pytest.raises(urllib.error.HTTPError) as denied:
+            urllib.request.urlopen(f"{base}/api/status", timeout=5)
+        assert denied.value.code == 401
+        status, _ = _post_json(f"{base}/api/load_npz", {"npz_path": str(tmp_path / "outside.npz")})
+        assert status == 400
         # 1) HTML Cockpit
         code, html = _get(f"{base}/")
         assert code == 200
@@ -120,6 +193,7 @@ def test_web_studio_cameras_nl_command_and_live_evolution(tmp_path: Path):
         assert "LA_PARSE" in phases
         assert "SKILL_RETRIEVE" in phases
         assert "LLM_EVOLVE" in phases
+        assert gate.call_count and gate.call_args.kwargs["historical_cases"]
         assert "SKILL_REGISTER" in phases
         assert "EXEC_LIVE" in phases
         assert results and results[-1]["ok"] is True and results[-1]["evolved"] is True
@@ -155,6 +229,10 @@ def test_web_studio_cameras_nl_command_and_live_evolution(tmp_path: Path):
         c, cap = _post_json(f"{base}/api/real2sim/capture", {"use_sam": False})
         assert c == 200 and cap["ok"] is True
         assert cap["objects_detected"] == 2
+        assert ctrl.env.estop_latched and ctrl._estop_latched
+        assert ctrl.scene.robot_state_source == "sim_assumption"
+        code, recovered = _post_json(f"{base}/api/clear_estop", {})
+        assert code == 200 and not recovered["estop_latched"]
         cap_dir = Path(cap["capture_dir"])
         assert (cap_dir / "rgb.png").is_file()
         assert (cap_dir / "depth_colormap.png").is_file()

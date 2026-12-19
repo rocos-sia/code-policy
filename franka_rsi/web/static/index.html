@@ -398,8 +398,9 @@
         </select>
         <button id="fastToggleBtn" type="button" onclick="toggleFastMode()" title="切换 Codex 快速模式 (service_tier=fast)">⚡ 快速：关</button>
       </span>
+      <button id="clearStopBtn">解除急停</button>
       <button id="resetBtn">重置场景</button>
-      <button id="estopBtn" class="danger">E-STOP 急停</button>
+      <button id="estopBtn" class="danger">仿真停止 (E-STOP)</button>
     </div>
   </header>
 
@@ -850,6 +851,10 @@
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({reasoning_effort: e.target.value})
       });
+    });
+    document.getElementById("clearStopBtn").addEventListener("click", async () => {
+      const response = await fetch("/api/clear_estop", {method: "POST"});
+      updateStatusUI(await response.json());
     });
     document.getElementById("resetBtn").addEventListener("click", () => loadPreset(document.getElementById("presetSelect").value));
     document.getElementById("estopBtn").addEventListener("click", async () => {

@@ -45,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dep.add_argument("--skill", required=True, help="Registered skill name in skill_library")
     p_dep.add_argument("--target", required=True)
     p_dep.add_argument("--episode-out", required=True)
+    p_dep.add_argument("--cell", default=None, help="Validated workstation cell JSON (required when --real is set)")
     p_dep.add_argument("--real", action="store_true", help="Execute on real Franka FCI (default: shadow dry-run)")
 
     p_rep = sub.add_parser("replay-evolve", help="Replay a failed episode in MuJoCo, diagnose/calibrate, and evolve")
@@ -57,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--max-rounds", type=int, default=5)
 
     p_web = sub.add_parser("web", help="Launch Franka-GPT Visual Web Studio (live camera + thinking stream + NL console)")
-    p_web.add_argument("--host", default="0.0.0.0")
+    p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
     p_web.add_argument("--preset", default="tabletop_mixed", choices=["tabletop_mixed", "wall_blocked", "slippery_heavy"])
     p_web.add_argument("--realsense-serial", default=None, help="Optional Intel RealSense D435 serial number")
@@ -95,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
                     "ok": res.ok,
                     "evolved": res.evolved,
                     "selected_skill": res.selected_skill_name,
+                    "status": res.registered_record.status if res.registered_record else None,
+                    "regression": res.regression_report.decision if res.regression_report else None,
                     "version": res.selected_version,
                     "rounds_used": res.rounds_used,
                     "best_eval": res.best_candidate.eval_report.summary_dict() if res.best_candidate else None,
@@ -110,24 +113,48 @@ def main(argv: list[str] | None = None) -> int:
         sk = registry.get_skill(args.skill)
         if sk is None:
             raise SystemExit(f"Skill not found: {args.skill!r}")
-        rep = deploy_with_dual_gate(
-            sk.read_code(),
-            sg,
-            args.target,
-            args.episode_out,
+        if sk.preconditions.get("specialized_for", sg.scene_id) != sg.scene_id:
+            raise SystemExit("Skill is specialized for another scene")
+        from franka_rsi.sim.evaluator import infer_task_spec
+
+        dep_kw = dict(
+            task_spec=infer_task_spec(sk.preconditions.get("task_type", sk.skill_name)),
             skill_name=sk.skill_name,
             skill_version=sk.version,
             shadow=not args.real,
             no_robot=not args.real,
         )
-        print(json.dumps({"ok": rep.ok, "gate_failed": rep.gate_failed, "episode_dir": str(rep.episode_dir)}, indent=2))
+        if args.cell:
+            dep_kw["cell_path"] = args.cell
+        rep = deploy_with_dual_gate(
+            sk.read_code(),
+            sg,
+            args.target,
+            args.episode_out,
+            **dep_kw,
+        )
+        print(
+            json.dumps(
+                {
+                    "ok": rep.ok,
+                    "execution_mode": rep.execution_mode,
+                    "gate_failed": rep.gate_failed,
+                    "episode_dir": None if rep.episode_dir is None else str(rep.episode_dir),
+                },
+                indent=2,
+            )
+        )
         return 0 if rep.ok else 1
 
     if args.cmd == "replay-evolve":
         diag = diagnose_and_calibrate_episode(args.episode)
         print(json.dumps({"diagnosis": diag.diagnosis, "notes": diag.notes, "calibrated_params": diag.calibrated_params}, indent=2))
-        if diag.calibrated_scene is None or diag.diagnosis == "real_succeeded":
-            return 0
+        if (
+            diag.calibrated_scene is None
+            or diag.diagnosis in ("real_succeeded", "unresolved_model_error", "invalid_episode", "invalid_shadow_episode")
+            or diag.allow_evolution is not True
+        ):
+            return 0 if diag.diagnosis == "real_succeeded" else 1
         registry = SkillRegistry()
         kw = {}
         if args.model:

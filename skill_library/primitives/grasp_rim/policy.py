@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import numpy as np
 
 from franka_rsi.core.frames import top_down_tcp_pose
 from franka_rsi.core.types import SkillOutcome
@@ -54,7 +53,8 @@ def execute(robot, scene, target_id: str, params: dict) -> SkillOutcome:
         return SkillOutcome(ok=False, fail_code="ik_unreachable", message="No collision-free rim grasp candidate found")
 
     p_pre, p_grasp, p_lift, ang = chosen
-    robot.set_gripper(min(0.055, max(0.035, wt + 0.035)))
+    if not robot.set_gripper(min(0.055, max(0.035, wt + 0.035))):
+        return SkillOutcome(ok=False, fail_code="gripper_failed", message="Gripper command failed")
     r1 = robot.move_tcp(p_pre, mode="line", speed_scale=0.8)
     if not r1.ok:
         return SkillOutcome(ok=False, fail_code=r1.reason, message=f"Rim pre-grasp failed: {r1.reason}")
@@ -63,13 +63,14 @@ def execute(robot, scene, target_id: str, params: dict) -> SkillOutcome:
     if not r2.ok:
         return SkillOutcome(ok=False, fail_code=r2.reason, message=f"Rim descend failed: {r2.reason}")
 
-    robot.set_gripper(0.0, force_n=force_n)
+    if not robot.set_gripper(0.0, force_n=force_n):
+        return SkillOutcome(ok=False, fail_code="gripper_failed", message="Gripper command failed")
     r3 = robot.move_tcp(p_lift, mode="line", speed_scale=0.55)
     if not r3.ok:
         return SkillOutcome(ok=False, fail_code=r3.reason, message=f"Rim lift failed: {r3.reason}")
 
     st = robot.get_state()
-    held = st.gripper_width_m > 0.002
+    held = st.gripper_is_grasped and st.gripper_width_m > 0.002
     return SkillOutcome(
         ok=held,
         fail_code=None if held else "grasp_slip",

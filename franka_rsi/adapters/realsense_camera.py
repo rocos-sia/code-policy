@@ -94,26 +94,42 @@ def depth_to_colormap_rgb(
     return cv2.cvtColor(cmap_bgr, cv2.COLOR_BGR2RGB)
 
 
+def _validate_se3_matrix(mat: np.ndarray, source: Path) -> None:
+    if mat.shape != (4, 4):
+        raise ValueError(f"Expected 4x4 extrinsic matrix in {source}, got shape {mat.shape}")
+    if not np.all(np.isfinite(mat)):
+        raise ValueError(f"Non-finite values in extrinsic matrix: {source}")
+    if not np.allclose(mat[3], [0.0, 0.0, 0.0, 1.0], atol=1e-4):
+        raise ValueError(f"Invalid homogeneous bottom row in extrinsic matrix {source}: {mat[3].tolist()}")
+    R = mat[:3, :3]
+    if not np.allclose(R.T @ R, np.eye(3), atol=1e-2) or float(np.linalg.det(R)) < 0.98:
+        raise ValueError(f"Rotation block of extrinsic matrix {source} is not valid SO(3)")
+
+
 def load_extrinsic_matrix(path: str | Path | None = None) -> tuple[np.ndarray, Path, bool]:
-    """Load 4x4 `T_base_cam` (`OpenCV optical -> panda_link0`).
+    """Load and validate 4x4 `T_base_cam` (`OpenCV optical -> panda_link0`).
 
     Returns `(T_base_cam, resolved_path, is_template_fallback)`.
     """
-    candidates: list[tuple[Path, bool]] = []
+    candidates: list[Path] = []
     if path is not None and str(path).strip():
-        candidates.append((Path(path), False))
-    candidates.append((DEFAULT_CUSTOM_EXTRINSIC, False))
-    candidates.append((DEFAULT_TEMPLATE_EXTRINSIC, True))
+        candidates.append(Path(path))
+    else:
+        candidates.extend([DEFAULT_CUSTOM_EXTRINSIC, DEFAULT_TEMPLATE_EXTRINSIC])
 
-    for p, is_tpl in candidates:
+    tpl_resolved = DEFAULT_TEMPLATE_EXTRINSIC.resolve()
+    for p in candidates:
         if p.is_file():
-            if p.suffix.lower() == ".npy":
-                mat = np.asarray(np.load(str(p)), dtype=np.float64)
+            rp = p.resolve()
+            if rp.suffix.lower() == ".npy":
+                mat = np.asarray(np.load(str(rp)), dtype=np.float64)
             else:
-                mat = np.asarray(np.loadtxt(str(p)), dtype=np.float64)
-            if mat.shape != (4, 4):
-                raise ValueError(f"Expected 4x4 extrinsic matrix in {p}, got shape {mat.shape}")
-            return mat, p, is_tpl
+                mat = np.asarray(np.loadtxt(str(rp)), dtype=np.float64)
+            _validate_se3_matrix(mat, rp)
+            is_tpl = (rp == tpl_resolved) or ("example" in rp.name.lower()) or ("template" in rp.name.lower())
+            if not is_tpl and tpl_resolved.is_file():
+                is_tpl = np.allclose(mat, np.loadtxt(tpl_resolved))
+            return mat, rp, is_tpl
 
     raise FileNotFoundError("No T_base_cam extrinsic matrix file found.")
 
@@ -231,13 +247,12 @@ class RealSenseD435Manager:
         if fps is not None:
             self.fps = int(fps)
 
+        self.disconnect()
         if not self.sdk_available():
             with self._lock:
                 self._connected = False
                 self._last_error = "pyrealsense2 未安装，请先运行 pip install pyrealsense2"
             return {"ok": False, "error": self._last_error, **self.get_status()}
-
-        self.disconnect()
 
         import pyrealsense2 as rs
 
@@ -316,6 +331,7 @@ class RealSenseD435Manager:
         align = rs.align(rs.stream.color)
 
         with self._lock:
+            self._latest_frame = None
             self._pipe = pipe
             self._connected = True
             self._injected_mode = False
@@ -385,6 +401,8 @@ class RealSenseD435Manager:
                 )
                 now = time.monotonic()
                 with self._lock:
+                    if self._pipe is not pipe or self._stop_evt.is_set():
+                        break
                     self._latest_frame = fr
                     self._frame_count += 1
                     self._last_error = ""
@@ -397,12 +415,14 @@ class RealSenseD435Manager:
             except Exception as exc:  # noqa: BLE001
                 consecutive_errors += 1
                 with self._lock:
+                    if self._pipe is not pipe:
+                        break
                     self._last_error = f"读帧异常 ({consecutive_errors}): {exc}"
-                if consecutive_errors >= 5:
-                    with self._lock:
+                    if consecutive_errors >= 5:
+                        self._latest_frame = None
                         self._connected = False
                         self._last_error = f"RealSense 连接中断：{exc}"
-                    break
+                        break
                 time.sleep(0.1)
 
         try:
@@ -425,6 +445,7 @@ class RealSenseD435Manager:
                 self._pipe = None
             self._connected = False
             self._injected_mode = False
+            self._latest_frame = None
             self._measured_fps = 0.0
         return {"ok": True, **self.get_status()}
 
@@ -470,15 +491,23 @@ class RealSenseD435Manager:
         *,
         q_arm: np.ndarray | None = None,
         gripper_width_m: float = 0.08,
+        max_frame_age_s: float = 5.0,
     ) -> tuple[dict[str, Any], RealSenseFrame]:
-        """Package the latest D435 aligned RGB-D frame into an `obs` dict for `perceive_to_scene_graph`."""
-        fr = self.get_latest_frame()
-        if fr is None:
-            raise RuntimeError("尚未采集到 RealSense D435 图像帧，请先连接 D435 相机。")
+        """Package the latest D435 aligned RGB-D frame into an `obs` dict for `perceive_to_scene_graph`.
 
+        P1-02: Rejects disconnected cameras, missing frames, or stale frames older than `max_frame_age_s`.
+        """
         with self._lock:
+            is_conn = bool(self._connected or self._injected_mode)
+            fr = self._latest_frame
             T_bc = self.T_base_cam.copy()
             tz = float(self.table_z_in_base)
+
+        if not is_conn or fr is None:
+            raise RuntimeError("RealSense D435 当前未连接或无有效图像帧，请先连接 D435 相机。")
+        age_s = time.time() - float(fr.timestamp)
+        if not 0 <= age_s <= float(max_frame_age_s):
+            raise RuntimeError(f"RealSense D435 图像帧已过期（{age_s:.1f}s > {max_frame_age_s:.1f}s），拒绝用于 Real2Sim。")
 
         # ultra-lavira detector convention: extrinsic_matrix is T_world_cam_usd
         # where T_world_cam_cv = T_world_base @ T_base_cam_cv, and T_usd = T_cv @ diag(1, -1, -1, 1)

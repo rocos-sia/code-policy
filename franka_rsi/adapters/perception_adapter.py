@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation as Ro
 
@@ -31,8 +32,13 @@ def _ensure_ultra_on_path() -> None:
         sys.path.insert(0, s)
 
 
-def _classify_geometry(obj: dict[str, Any]) -> tuple[str, float | None]:
-    """Map `ultra-lavira` geometry contract fields to canonical Real2Sim geometry primitive."""
+def _refine_geometry(obj: dict[str, Any]) -> tuple[str, float | None, np.ndarray | None, np.ndarray | None, float | None]:
+    """Classify object primitive and refine center/half/yaw using top-face convex-hull OBB vs circle fit.
+
+    Fixes P1-03 where upstream `geom.py` fits a circle to filled square interiors and misclassifies
+    small solid blocks as cylinders with ~20% shrunken diameters.
+    Returns `(geom_kind, wall_t, refined_center_xy_w, refined_half_xy, refined_yaw_deg)`.
+    """
     is_hollow = bool(obj.get("hollow", False))
     is_round = bool(obj.get("round", False))
     half = np.asarray(obj["half"], dtype=float)
@@ -40,12 +46,48 @@ def _classify_geometry(obj: dict[str, Any]) -> tuple[str, float | None]:
     aspect = max(span_x, span_y) / max(min(span_x, span_y), 1e-4)
 
     if is_hollow:
-        # Thin-walled open-top container (cup/bowl/mug)
         wall_t = float(np.clip(0.08 * min(span_x, span_y), 0.004, 0.010))
-        return "hollow_cylinder", round(wall_t, 4)
-    if is_round or aspect <= 1.12 and "cup" in str(obj.get("name", "")).lower():
-        return "cylinder", None
-    return "box", None
+        return "hollow_cylinder", round(wall_t, 4), None, None, None
+
+    pts = obj.get("points")
+    if pts is not None:
+        P = np.asarray(pts, dtype=float).reshape(-1, 3)
+        if len(P) >= 20:
+            z = P[:, 2]
+            top_z = float(np.percentile(z, 97))
+            top_xy = P[z > top_z - 0.012][:, :2]
+            if len(top_xy) < 12:
+                top_xy = P[:, :2]
+            pts_f32 = top_xy.astype(np.float32)
+            hull = cv2.convexHull(pts_f32)
+            hull_area = float(cv2.contourArea(hull))
+            (cx, cy), (rw, rh), angle_deg = cv2.minAreaRect(hull)
+            obb_area = float(rw * rh)
+            if obb_area > 1e-6 and rw > 0.008 and rh > 0.008:
+                fill_ratio = hull_area / obb_area
+                # True square/rectangle fills ~0.90-1.00 of its OBB; circle fills pi/4 ~= 0.785
+                obb_aspect = max(rw, rh) / max(min(rw, rh), 1e-4)
+                if fill_ratio >= 0.855 or obb_aspect > 1.18:
+                    return (
+                        "box",
+                        None,
+                        np.array([float(cx), float(cy)], dtype=float),
+                        np.array([0.5 * float(rw), 0.5 * float(rh)], dtype=float),
+                        float(angle_deg),
+                    )
+                if fill_ratio <= 0.835 and obb_aspect <= 1.15:
+                    r_est = 0.25 * (float(rw) + float(rh))
+                    return (
+                        "cylinder",
+                        None,
+                        np.array([float(cx), float(cy)], dtype=float),
+                        np.array([r_est, r_est], dtype=float),
+                        0.0,
+                    )
+
+    if is_round or (aspect <= 1.12 and "cup" in str(obj.get("name", "")).lower()):
+        return "cylinder", None, None, None, None
+    return "box", None, None, None, None
 
 
 def _world_obj_to_base_node(
@@ -58,23 +100,28 @@ def _world_obj_to_base_node(
     save_cloud_dir: Path | None = None,
 ) -> ObjectNode:
     """Convert one `ultra-lavira` world-frame detected object dict to `ObjectNode` in `panda_link0`."""
-    c_w = np.asarray(obj["center"], dtype=float)[:3]
-    half = np.asarray(obj["half"], dtype=float)[:3]
+    c_w = np.asarray(obj["center"], dtype=float)[:3].copy()
+    half = np.asarray(obj["half"], dtype=float)[:3].copy()
     top_z_w = float(obj["top_z"])
     height = max(0.012, top_z_w - float(table_z_world))
+
+    geom_kind, wall_t, ref_c_xy, ref_half_xy, ref_yaw_deg = _refine_geometry(obj)
+    if ref_c_xy is not None:
+        c_w[0], c_w[1] = float(ref_c_xy[0]), float(ref_c_xy[1])
+    if ref_half_xy is not None:
+        half[0], half[1] = float(ref_half_xy[0]), float(ref_half_xy[1])
 
     # Transform XY center from world -> base, and anchor vertical center cleanly on tabletop
     c_b = (T_bw[:3, :3] @ c_w) + T_bw[:3, 3]
     c_b[2] = float(table_z_base) + 0.5 * height
 
     # World yaw rotated by T_bw (Rz(-90 deg)) into base frame
-    yaw_w_rad = np.radians(float(obj.get("yaw_deg", 0.0)))
+    yaw_w_rad = np.radians(float(obj.get("yaw_deg", 0.0) if ref_yaw_deg is None else ref_yaw_deg))
     R_obj_w = Ro.from_euler("z", yaw_w_rad).as_matrix()
     R_obj_b = T_bw[:3, :3] @ R_obj_w
     T_obj_b = make_T(R_obj_b, c_b)
     pose_wxyz = [round(float(v), 6) for v in T_to_pose_wxyz(T_obj_b)]
 
-    geom_kind, wall_t = _classify_geometry(obj)
     dims = [round(float(2.0 * half[0]), 5), round(float(2.0 * half[1]), 5), round(float(height), 5)]
 
     raw_name = str(obj.get("name") or obj.get("raw_label") or "object").strip().lower()
@@ -119,6 +166,7 @@ def perceive_to_scene_graph(
     *,
     scene_id: str = "scene_0001",
     cell_path: str | Path = DEFAULT_CELL_PATH,
+    table_z_in_base: float | None = None,
     client=None,
     prompts: list[str] | str | None = None,
     use_sam: bool = False,
@@ -132,7 +180,9 @@ def perceive_to_scene_graph(
     from ultra_lavira.detector import perceive_scene
     from ultra_lavira.franka import robot_spec as RS
 
-    cell = RS.load_cell(str(cell_path))
+    cell = dict(RS.load_cell(str(cell_path)))
+    if table_z_in_base is not None:
+        cell["table_z_in_base"] = float(table_z_in_base)
     table_z_base = float(cell.get("table_z_in_base", 0.0))
     T_wb = T_world_base(table_z_base)
     T_bw = np.linalg.inv(T_wb)
@@ -183,6 +233,7 @@ def perceive_to_scene_graph(
         scene_id=str(scene_id),
         frame="panda_link0",
         robot_type="franka_panda",
+        robot_state_source="sim_assumption" if q_right is None else "unspecified",
         joint_positions=joint_pos,
         gripper_width_m=round(grip_w, 5),
         table_height_m=round(table_z_base, 5),
@@ -199,10 +250,15 @@ def scene_graph_from_npz(
     *,
     scene_id: str = "scene_0001",
     cell_path: str | Path = DEFAULT_CELL_PATH,
+    table_z_in_base: float | None = None,
     save_cloud_dir: str | Path | None = None,
 ) -> tuple[SceneGraph, dict[str, Any]]:
     """Convenience loader turning an offline `.npz` RGB-D dump directly into a `SceneGraph`."""
     d = np.load(str(npz_path))
+    tz = table_z_in_base
+    if tz is None and "table_z_in_base" in d:
+        tz = float(np.asarray(d["table_z_in_base"]).ravel()[0])
+    grip_state = d["right_ee_joint_state"] if "right_ee_joint_state" in d else np.array([1.0], dtype=float)
     obs = {
         "vision": {
             "cam_head": {
@@ -215,7 +271,18 @@ def scene_graph_from_npz(
         "state": {
             "right_arm_joint_state": d["right_arm_joint_state"] if "right_arm_joint_state" in d else Q_READY.copy(),
             "left_arm_joint_state": Q_READY.copy(),
-            "right_ee_joint_state": np.array([1.0], dtype=float),
+            "right_ee_joint_state": grip_state,
         },
     }
-    return perceive_to_scene_graph(obs, scene_id=scene_id, cell_path=cell_path, save_cloud_dir=save_cloud_dir)
+    sg, raw = perceive_to_scene_graph(
+        obs,
+        scene_id=scene_id,
+        cell_path=cell_path,
+        table_z_in_base=tz,
+        save_cloud_dir=save_cloud_dir,
+    )
+    if "robot_state_source" in d:
+        sg.robot_state_source = str(np.asarray(d["robot_state_source"]).ravel()[0])
+    elif "right_arm_joint_state" not in d:
+        sg.robot_state_source = "sim_assumption"
+    return sg, raw
