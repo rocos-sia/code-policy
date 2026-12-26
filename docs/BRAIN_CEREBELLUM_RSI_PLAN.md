@@ -544,6 +544,7 @@ $$
 | `franka_rsi/evolution/regression_gate.py`、`franka_rsi/evolution/discrepancy_gate.py`、`franka_rsi/evolution/episode_manager.py` | `evaluate_regression_gate`、`diagnose_and_calibrate_episode`、`deploy_with_dual_gate`。旧技能回归、差异校验和部署门不可修改 |
 | `franka_rsi/evolution/version_manager.py`、`skill_library/primitives/`、`skill_library/skill_registry.db` | `SkillRegistry` 和原始技能/数据库受保护。v2 候选不能注册、覆盖或迁移原库 |
 | `franka_rsi/rsi/contracts.py`、`franka_rsi/rsi/boundary.py` | 所有 schema、`BudgetLedger.debit` 与余额校验、`BoundaryEnforcer` 盲测锁、程序筛查、写路径和完整性校验本身 |
+| `franka_rsi/rsi/exp1_discovery.py`、`franka_rsi/rsi/exp1_policy.py`、`franka_rsi/rsi/exp1_codex.py`、`franka_rsi/rsi/exp1_report.py` | 实验 1 的主机计费、分组反馈边界、隔离提案、冻结调度和统计口径 |
 | `franka_rsi/__init__.py`、`franka_rsi/core/__init__.py`、`franka_rsi/adapters/__init__.py`、`franka_rsi/sim/__init__.py`、`franka_rsi/cerebellum/__init__.py`、`franka_rsi/agent/__init__.py`、`franka_rsi/evolution/__init__.py`、`franka_rsi/rsi/__init__.py` | 冻结上述包的导入入口 |
 
 ### 8.2 提案、写权限与盲测冻结锁（Blind-Test Freeze Lock）

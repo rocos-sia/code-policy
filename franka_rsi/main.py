@@ -67,6 +67,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_pick.add_argument("--budget-s", type=float, default=12.0, help="Simulation seconds per trial")
     p_pick.add_argument("--real-clock", action="store_true", help="Pace physics with the monotonic wall clock")
 
+    discovery = sub.add_parser("exp1-discovery", help="Compare training feedback in isolated MuJoCo trials")
+    discovery.add_argument("--groups", default="A,B,C", help="Comma-separated subset of A,B,C")
+    discovery.add_argument("--backend", choices=["codex", "mock"], default="mock")
+    discovery.add_argument("--model", default="gpt-6.3-astra")
+    discovery.add_argument("--reasoning-effort", default="high")
+    discovery.add_argument("--fast", action="store_true")
+    discovery.add_argument("--max-rounds", type=int, default=5)
+    discovery.add_argument("--output-dir", type=Path, default=Path("logs/exp1-discovery"))
+
     p_web = sub.add_parser("web", help="Launch Franka-GPT Visual Web Studio (live camera + thinking stream + NL console)")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
@@ -80,6 +89,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.cmd == "exp1-discovery":
+        from franka_rsi.rsi.exp1_discovery import Exp1Runner, IsolatedCodexProposer, MockProposer
+
+        proposer = (
+            IsolatedCodexProposer(model=args.model, reasoning_effort=args.reasoning_effort, fast=args.fast)
+            if args.backend == "codex" else MockProposer()
+        )
+        try:
+            runner = Exp1Runner(proposer, groups=args.groups, max_rounds=args.max_rounds)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        report = runner.run(args.output_dir)
+        summary = {
+            group: {key: arm[key] for key in ("first_success_round", "candidate_count", "best_round")}
+            for group, arm in report["groups"].items()
+        }
+        print(json.dumps({"groups": summary, "report": str(args.output_dir / "report.json")}))
+        return int(any(not any(r["valid"] for r in arm["rounds"]) for arm in report["groups"].values()))
 
     if args.cmd == "pick-parcel-rsi":
         from franka_rsi.cerebellum.cross_timing_rsi import CerebellumEvolutionEngine, Experiment

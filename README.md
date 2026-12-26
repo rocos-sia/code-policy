@@ -346,6 +346,25 @@ PYTHONNOUSERSITE=1 python -m franka_rsi.main replay-evolve \
   --model gpt-6.3-astra
 ```
 
+### 实验 1 · MuJoCo 物理发现对照
+
+```bash
+PYTHONNOUSERSITE=1 /home/rocos/miniconda3/envs/franka-gpt/bin/python -m franka_rsi.main exp1-discovery \
+  --groups A,B,C --backend mock --max-rounds 1 --output-dir logs/exp1-smoke
+```
+
+默认 `mock` 原样提交静态起点，使用真实仿真验证流程。正式实验使用 `--backend codex --model gpt-6.3-astra --reasoning-effort high --fast --max-rounds 5`，会调用本机 Codex 消耗模型额度。可以单独指定 `--groups A`。每次实验建议使用独立的 `--output-dir`，同名文件会被替换。
+
+| 组 | 提案者可见的训练反馈 |
+|---|---|
+| A | 仅实时执行摘要与观测轨迹 |
+| B | 离线、慢速、中速、实时四档摘要与观测轨迹 |
+| C | B 组数据及现有诊断器的结构化结果 |
+
+三组均从同一份静态代码出发。每次生成使用独立会话，只回传最近一次执行的训练数据和必要的验证错误类别。候选源码和工具输出仅供审计。主机对基线和通过静态检查的候选均执行两个训练布局的四档配对评测。慢速与中速额外记作诊断实验。每次提案消耗一次修改额度，拒绝和超时也计费。各组生成次数和推理时限上限一致，实际 token 数按 CLI 返回值分别统计。
+
+所有组按训练表现冻结后，主机在四个同速新布局和三个变速新布局上分别做离线与实时评测。变速集经区分性校准，只对提案与选优过程留出。每轮结束写入 `A-001.json` 等审计文件，完整运行结束写入 `report.json` 和 `report.md`。先检查各轮的 `leakage_detected`、`backend_error`、`valid` 及各组的 `usage_complete`，再结合冻结源码和逐布局数据判断结果。运行期间修改 T0 清单内的文件会导致完整性校验失败。
+
 ---
 
 ## 9. 统一坐标系、安全边界与技能编写规范

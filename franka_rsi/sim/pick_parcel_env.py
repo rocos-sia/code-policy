@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+from numbers import Real
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
@@ -36,11 +37,78 @@ YAW = math.pi / 2  # fingers close across the belt
 PARCELS = ("parcel_0", "parcel_1")
 
 
+def _finite(value) -> bool:
+    try:
+        return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # Integers outside the simulator's floating-point range.
+        return False
+
+
+@dataclass(frozen=True)
+class LayoutSpec:
+    """Initial conditions and startup delay fixed by the experiment host."""
+
+    layout_id: str = "default"
+    target_x_m: float = BELT_X
+    target_y_m: float = -0.10
+    distractor_y_m: float = -0.33
+    basket_xy_m: tuple[float, float] = tuple(BASKET[:2].tolist())
+    belt_speed_m_s: float = 0.022
+    brain_latency_s: float = 2.0
+
+    def __post_init__(self):
+        if not isinstance(self.layout_id, str) or not self.layout_id.strip():
+            raise ValueError("Invalid layout ID")
+        if not isinstance(self.basket_xy_m, (tuple, list)) or len(self.basket_xy_m) != 2:
+            raise ValueError("Expected two basket coordinates")
+        object.__setattr__(self, "basket_xy_m", tuple(self.basket_xy_m))
+        x, y = self.basket_xy_m
+        positions = (self.target_x_m, self.target_y_m, self.distractor_y_m, x, y)
+        if not all(map(_finite, (*positions, self.belt_speed_m_s, self.brain_latency_s))):
+            raise ValueError("Expected finite layout coordinates, speed and latency")
+        outer = INNER + 0.01
+        if not (
+            0 < self.belt_speed_m_s <= 0.1
+            and -0.2 <= self.target_y_m <= 0.10
+            and abs(self.target_x_m - BELT_X) + BOX_HALF[0] <= BELT_HALF[0]
+            and abs(self.distractor_y_m) + BOX_HALF[1] <= BELT_HALF[1]
+            # Keep a 20 mm gap along the belt even for laterally offset parcels.
+            and abs(self.target_y_m - self.distractor_y_m) >= 2 * BOX_HALF[1] + 0.02
+            and 0.10 + outer <= x <= BELT_X - BELT_HALF[0] - outer
+            and abs(y) + outer <= 1.0
+            and self.brain_latency_s >= 0
+        ):
+            raise ValueError("Invalid belt, layout or latency")
+
+
+def train_layouts() -> tuple[LayoutSpec, ...]:
+    return (LayoutSpec("train_0"), LayoutSpec("train_1", target_y_m=-0.14))
+
+
+def heldout_layout_split() -> tuple[LayoutSpec, ...]:
+    """Unseen initial geometries at the training speed."""
+    return (
+        LayoutSpec("layout_0", 0.470, -0.080, -0.30, (0.295, 0.145)),
+        LayoutSpec("layout_1", 0.490, -0.120, -0.36, (0.305, 0.160)),
+        LayoutSpec("layout_2", 0.465, -0.150, -0.39, (0.290, 0.150)),
+        LayoutSpec("layout_3", 0.495, -0.060, -0.28, (0.298, 0.170)),
+    )
+
+
+def heldout_speed_split() -> tuple[LayoutSpec, ...]:
+    """Unseen initial geometries and speeds on both sides of the training speed."""
+    return (
+        LayoutSpec("speed_0", 0.475, -0.090, -0.32, (0.297, 0.148), 0.015),
+        LayoutSpec("speed_1", 0.485, -0.130, -0.37, (0.303, 0.157), 0.028),
+        LayoutSpec("speed_2", 0.472, -0.110, -0.35, (0.292, 0.162), 0.040),
+    )
+
+
 def _xyz(values):
     return " ".join(map(str, values))
 
 
-def _build_scene(path: Path, target_y: float):
+def _build_scene(path: Path, layout: LayoutSpec):
     """Extend a private copy. Menagerie assets are opened read-only in their original directory."""
     tree = ET.parse(MENAGERIE_PANDA_XML)
     root = tree.getroot()
@@ -67,12 +135,15 @@ def _build_scene(path: Path, target_y: float):
     ET.SubElement(belt, "joint", name="drive", type="slide", axis="0 1 0")
     box(belt, "surface", [0, 0, 0], [*BELT_HALF, 0.02], "0.17 0.19 0.21 1", mass="60")
     ET.SubElement(root.find("actuator"), "velocity", name="motor", joint="drive", kv="3000")
-    for name, y, color in zip(PARCELS, [target_y, -0.33], ["0.9 0.5 0.1 1", "0.1 0.5 0.9 1"]):
-        body = ET.SubElement(world, "body", name=name, pos=_xyz([BELT_X, y, BELT_Z + BOX_HALF[2]]))
+    for name, x, y, color in (
+        ("parcel_0", layout.target_x_m, layout.target_y_m, "0.9 0.5 0.1 1"),
+        ("parcel_1", BELT_X, layout.distractor_y_m, "0.1 0.5 0.9 1"),
+    ):
+        body = ET.SubElement(world, "body", name=name, pos=_xyz([x, y, BELT_Z + BOX_HALF[2]]))
         ET.SubElement(body, "freejoint", name=name)
         box(body, name, [0, 0, 0], BOX_HALF, color, mass="0.055", condim="4", friction="1.4 0.01 0.001")
 
-    basket = ET.SubElement(world, "body", name="basket", pos=_xyz(BASKET))
+    basket = ET.SubElement(world, "body", name="basket", pos=_xyz([*layout.basket_xy_m, BASKET[2]]))
     color = "0.2 0.6 0.4 1"
     box(basket, "floor", [0, 0, -0.006], [INNER + 0.01, INNER + 0.01, 0.006], color)
     height = (RIM - BASKET[2]) / 2
@@ -102,6 +173,7 @@ class EpisodeResult:
     final_positions_m: dict[str, list[float]] = field(default_factory=dict)
     final_speeds_m_s: dict[str, float] = field(default_factory=dict)
     termination: str = "budget"
+    in_basket: bool = False
 
 
 class PickParcelEnv(MuJoCoEnv):
@@ -109,20 +181,36 @@ class PickParcelEnv(MuJoCoEnv):
         self,
         mode: TimingMode = TimingMode.OFFLINE,
         *,
-        belt_speed_m_s: float = 0.022,
-        target_y_m: float = -0.10,
+        layout: LayoutSpec | None = None,
+        layout_id: str = LayoutSpec.layout_id,
+        target_x_m: float = LayoutSpec.target_x_m,
+        target_y_m: float = LayoutSpec.target_y_m,
+        distractor_y_m: float = LayoutSpec.distractor_y_m,
+        basket_xy_m: tuple[float, float] = LayoutSpec.basket_xy_m,
+        belt_speed_m_s: float = LayoutSpec.belt_speed_m_s,
+        brain_latency_s: float = LayoutSpec.brain_latency_s,
         virtual: bool = True,
         budget_s: float = 12.0,
     ):
         self.mode = TimingMode(mode)
-        if not 0 < belt_speed_m_s <= 0.1 or not -0.2 <= target_y_m <= 0.10 or not 0 < budget_s <= 160:
-            raise ValueError("Invalid belt, layout or simulation budget")
-        self.belt_speed_m_s = belt_speed_m_s
+        if not _finite(budget_s) or not 0 < budget_s <= 160:
+            raise ValueError("Invalid simulation budget")
+        params = LayoutSpec(
+            layout_id, target_x_m, target_y_m, distractor_y_m, basket_xy_m, belt_speed_m_s, brain_latency_s
+        )
+        if layout is not None and not isinstance(layout, LayoutSpec):
+            raise ValueError("Expected a LayoutSpec")
+        if layout is not None and params != LayoutSpec():
+            raise ValueError("Supply either layout or individual layout parameters")
+        self._fixed_latency = layout is not None
+        self.layout = layout if layout is not None else params
+        self.belt_speed_m_s = self.layout.belt_speed_m_s
+        self.basket_xyz = np.array([*self.layout.basket_xy_m, BASKET[2]])
         self.budget_s = budget_s
         self.virtual = virtual
         with TemporaryDirectory(prefix="pick_parcel_") as td:
             path = Path(td) / "scene.xml"
-            _build_scene(path, target_y_m)
+            _build_scene(path, self.layout)
             # One caller, with a bounded solve budget inside the 50 ms command period.
             solver = PinIKSolver(
                 pool_size=1,
@@ -200,7 +288,7 @@ class PickParcelEnv(MuJoCoEnv):
         mujoco.mj_multiRay(
             self.model, self.data, origin, self._rays.ravel(), groups, 1, -1, ids, depth, len(ids), 1.0
         )
-        objects = [ObservedObject("basket", tuple(BASKET.tolist()))]
+        objects = [ObservedObject("basket", self.basket_xyz.tolist())]
         for name in PARCELS:
             hits = ids == self._geom[name]
             if not hits.any():
@@ -254,16 +342,16 @@ class PickParcelEnv(MuJoCoEnv):
             and not any(self._robot_geoms[i] for i in other)
             and np.all(np.abs(delta[:2]) + self._extent("parcel_1")[:2] <= BELT_HALF)
         )
-        if not r.lifted:
-            return
-        inside = (
-            np.all(np.abs(pos[:2] - BASKET[:2]) + extent[:2] <= INNER)
+        r.in_basket = bool(
+            np.all(np.abs(pos[:2] - self.basket_xyz[:2]) + extent[:2] <= INNER)
             and pos[2] + extent[2] <= RIM
             and pos[2] - extent[2] >= BASKET[2] - 0.002
         )
+        if not r.lifted:
+            return
         v = self.data.joint("parcel_0").qvel
         settled = (
-            inside
+            r.in_basket
             and not touching
             and self._geom["floor"] in contacts
             and np.linalg.norm(v[:3]) < 0.01
@@ -279,7 +367,7 @@ class PickParcelEnv(MuJoCoEnv):
             and np.linalg.norm(v1[:3] - [0, self.belt_speed_m_s, 0]) < 0.005
         )
         self._stable_steps = self._stable_steps + 1 if stable else 0
-        r.score = 60 if inside else 35
+        r.score = 60 if r.in_basket else 35
         if r.released_stable:
             r.score = 90 if r.distractor_on_belt else 75
             if self._stable_steps >= 60:
@@ -334,10 +422,14 @@ class PickParcelEnv(MuJoCoEnv):
             self.clock.advance_control(interpolate)
 
     def run(
-        self, policy: Cerebellum, *, brain_latency_s: float = 2.0, decision_latency_s: float = 0.01
+        self, policy: Cerebellum, *, brain_latency_s: float | None = None, decision_latency_s: float = 0.01
     ) -> EpisodeResult:
         """Run one fresh rollout. The first camera exposure precedes any brain delay."""
-        if not all(math.isfinite(x) and x >= 0 for x in (brain_latency_s, decision_latency_s)):
+        if brain_latency_s is None:
+            brain_latency_s = self.layout.brain_latency_s
+        elif self._fixed_latency and brain_latency_s != self.layout.brain_latency_s:
+            raise ValueError("Cannot override the startup latency of a fixed layout")
+        if not all(_finite(x) and x >= 0 for x in (brain_latency_s, decision_latency_s)):
             raise ValueError("Invalid latency")
         policy.reset(BrainDirective())
         self.reset_episode()
@@ -351,18 +443,24 @@ class PickParcelEnv(MuJoCoEnv):
             if self.clock.wall_time_s >= r.wall_budget_s:
                 break
             try:
-                step = policy.tick(self.observe(frame))
+                obs = self.observe(frame)
+                step = policy.tick(obs)
             except Exception:
                 self.stop()
                 raise
             if not self.virtual:
                 self.clock.advance_wall(0, self.physics_step)
+            observed = {item.object_id: list(item.position_m) for item in obs.objects}
             r.telemetry.append(
                 dict(
-                    sim_time_s=self.clock.sim_time_s,
-                    wall_time_s=self.clock.wall_time_s,
-                    captured_sim_time_s=self.clock.captured_sim_time_s,
-                    frame_age_s=self.clock.frame_age_s,
+                    sim_time_s=obs.sim_time_s,
+                    wall_time_s=obs.wall_time_s,
+                    captured_sim_time_s=obs.captured_sim_time_s,
+                    frame_age_s=obs.frame_age_s,
+                    tcp_xyz=list(obs.tcp_pose_wxyz[:3]),
+                    gripper_width_m=obs.gripper_width_m,
+                    parcel_0_xyz=observed.get("parcel_0"),
+                    basket_xyz=observed.get("basket"),
                     decision_latency_s=self.clock.wall_time_s - start,
                     clock_lag_s=self.clock.clock_lag_s,
                     phase=step.phase,
