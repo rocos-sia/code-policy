@@ -1,0 +1,384 @@
+"""Headless conveyor experiment. Only actuators can move the robot or pick up a box."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import xml.etree.ElementTree as ET
+
+import mujoco
+import numpy as np
+from scipy.optimize import root
+from scipy.spatial.transform import Rotation
+
+from franka_rsi.adapters.pin_ik_solver import PinIKSolver
+from franka_rsi.cerebellum.clock import SimulationClock
+from franka_rsi.cerebellum.protocol import (
+    BrainDirective,
+    Cerebellum,
+    CerebellumObs,
+    GuardEvent,
+    ObservedObject,
+    ShortActionChunk,
+    TimingMode,
+)
+from franka_rsi.core.frames import T_to_pose_wxyz, top_down_tcp_pose
+from franka_rsi.sim.mujoco_env import MENAGERIE_PANDA_XML, MuJoCoEnv
+
+BELT_X, BELT_Z = 0.48, 0.045
+BELT_HALF = np.array([0.075, 0.65])
+BOX_HALF = np.array([0.019, 0.030, 0.025])
+BASKET = np.array([0.30, 0.155, 0.012])  # center of the inner floor
+INNER, RIM = 0.085, 0.098
+YAW = math.pi / 2  # fingers close across the belt
+PARCELS = ("parcel_0", "parcel_1")
+
+
+def _xyz(values):
+    return " ".join(map(str, values))
+
+
+def _build_scene(path: Path, target_y: float):
+    """Extend a private copy. Menagerie assets are opened read-only in their original directory."""
+    tree = ET.parse(MENAGERIE_PANDA_XML)
+    root = tree.getroot()
+    root.remove(root.find("keyframe"))
+    root.find("compiler").set("meshdir", str(MENAGERIE_PANDA_XML.parent / "assets"))
+    root.find("option").attrib.update(timestep="0.005", cone="elliptic", impratio="20")
+    world = root.find("worldbody")
+
+    def box(body, name, center, half, color, **attrs):
+        ET.SubElement(
+            body,
+            "geom",
+            name=name,
+            type="box",
+            pos=_xyz(center),
+            size=_xyz(half),
+            rgba=color,
+            solref="0.01 1",
+            **attrs,
+        )
+
+    box(world, "table", [0.44, 0, -0.02], [0.34, 1.0, 0.02], "0.65 0.56 0.46 1")
+    belt = ET.SubElement(world, "body", name="belt", pos=_xyz([BELT_X, 0, BELT_Z - 0.02]))
+    ET.SubElement(belt, "joint", name="drive", type="slide", axis="0 1 0")
+    box(belt, "surface", [0, 0, 0], [*BELT_HALF, 0.02], "0.17 0.19 0.21 1", mass="60")
+    ET.SubElement(root.find("actuator"), "velocity", name="motor", joint="drive", kv="3000")
+    for name, y, color in zip(PARCELS, [target_y, -0.33], ["0.9 0.5 0.1 1", "0.1 0.5 0.9 1"]):
+        body = ET.SubElement(world, "body", name=name, pos=_xyz([BELT_X, y, BELT_Z + BOX_HALF[2]]))
+        ET.SubElement(body, "freejoint", name=name)
+        box(body, name, [0, 0, 0], BOX_HALF, color, mass="0.055", condim="4", friction="1.4 0.01 0.001")
+
+    basket = ET.SubElement(world, "body", name="basket", pos=_xyz(BASKET))
+    color = "0.2 0.6 0.4 1"
+    box(basket, "floor", [0, 0, -0.006], [INNER + 0.01, INNER + 0.01, 0.006], color)
+    height = (RIM - BASKET[2]) / 2
+    for sign in (-1, 1):
+        edge = sign * (INNER + 0.005)
+        box(basket, f"wall_x{sign}", [edge, 0, height], [0.005, INNER, height], color)
+        box(basket, f"wall_y{sign}", [0, edge, height], [INNER + 0.01, 0.005, height], color)
+    tree.write(path)
+
+
+@dataclass
+class EpisodeResult:
+    mode: str
+    wall_budget_s: float
+    score: int = 0
+    success: bool = False
+    at_score: float = 0.0
+    first_action_sim_time_s: float | None = None
+    grasp_attempt_sim_time_s: float | None = None
+    intercept_error_vec_m: list[float] | None = None
+    along_belt_error_m: float | None = None
+    lifted: bool = False
+    released_stable: bool = False
+    distractor_on_belt: bool = False
+    milestones_wall_s: dict[int, float] = field(default_factory=dict)
+    telemetry: list[dict] = field(default_factory=list)
+    final_positions_m: dict[str, list[float]] = field(default_factory=dict)
+    final_speeds_m_s: dict[str, float] = field(default_factory=dict)
+    termination: str = "budget"
+
+
+class PickParcelEnv(MuJoCoEnv):
+    def __init__(
+        self,
+        mode: TimingMode = TimingMode.OFFLINE,
+        *,
+        belt_speed_m_s: float = 0.022,
+        target_y_m: float = -0.10,
+        virtual: bool = True,
+        budget_s: float = 12.0,
+    ):
+        self.mode = TimingMode(mode)
+        if not 0 < belt_speed_m_s <= 0.1 or not -0.2 <= target_y_m <= 0.10 or not 0 < budget_s <= 160:
+            raise ValueError("Invalid belt, layout or simulation budget")
+        self.belt_speed_m_s = belt_speed_m_s
+        self.budget_s = budget_s
+        self.virtual = virtual
+        with TemporaryDirectory(prefix="pick_parcel_") as td:
+            path = Path(td) / "scene.xml"
+            _build_scene(path, target_y_m)
+            # One caller, with a bounded solve budget inside the 50 ms command period.
+            solver = PinIKSolver(
+                pool_size=1,
+                speed_timeout_s=0.005,
+                distance_timeout_s=0.015,
+                collision_fn=self.check_collision,
+            )
+            super().__init__(path, ik_solver=solver)
+        # For collision rejection the powered surface is infrastructure, not a graspable object.
+        self._static_world_body_ids.add(self.model.body("belt").id)
+        self.start_q = self._top_down_ik([BELT_X, -0.10, 0.15])
+        self._geom = {name: self.model.geom(name).id for name in (*PARCELS, "surface", "floor")}
+        self._robot_geoms = np.isin(self.model.geom_bodyid, list(self._robot_body_ids))
+        self._rays = np.column_stack((-np.ones(2401), np.linspace(-1.5, 1.5, 2401), np.zeros(2401)))
+        self.reset_episode()
+
+    def _reject(self, reason):
+        self.stop()
+        raise ValueError(f"{self.mode.value} at {self.data.time:.3f}s safety rejection: {reason}")
+
+    def _top_down_ik(self, pos, seed=None):
+        """Resolve the redundant DoF on a consistent local branch for paired trials.
+
+        Native PinIK races two solvers. Even tiny null-space differences can change
+        frictional contact. Polish its solution at the same elbow posture for this
+        workcell, and apply the same safety and branch checks to the refined goal.
+        """
+        pose = top_down_tcp_pose(pos, YAW)
+        q = self.ik.solve(pose, seed, allow_branch_jump=seed is None)
+        if q is None:
+            self._reject(f"PinIK found no admissible solution for {pos}")
+
+        def residual(joints):
+            actual = self.ik.fk(joints)
+            rot = Rotation.from_matrix(actual[:3, :3] @ pose[:3, :3].T).as_rotvec()
+            return [*(actual[:3, 3] - pose[:3, 3]), *rot, joints[2] + 0.33]
+
+        sol = root(residual, q, tol=1e-11)
+        goal = sol.x.round(9)
+        if not sol.success or np.max(np.abs(residual(goal))) > 1e-6:
+            self._reject(f"IK refinement failed for {pos}: {sol.message}")
+        if seed is not None and np.max(np.abs(goal - seed)) > self.ik.max_branch_jump:
+            self._reject("IK branch jump")
+        if self.check_collision(goal):
+            self._reject("unsafe refined IK goal")
+        return goal
+
+    def reset_episode(self):
+        if self.estop_latched:
+            raise RuntimeError("E-STOP latched")
+        self.reset(self.start_q)
+        self.data.actuator("motor").ctrl[0] = self.belt_speed_m_s
+        self.data.joint("drive").qvel[0] = self.belt_speed_m_s
+        # Initial conditions in the moving belt frame. No writes to boxes after reset.
+        for name in PARCELS:
+            self.data.joint(name).qvel[1] = self.belt_speed_m_s
+        mujoco.mj_forward(self.model, self.data)
+        self._grip_force_n = 8
+        self._rest_steps = self._stable_steps = 0
+        self._closing = False
+        self.result = EpisodeResult(self.mode.value, self.budget_s / (self.mode.realtime_factor or 1))
+        self.clock = SimulationClock(self.mode, virtual=self.virtual)
+
+    def capture(self) -> tuple[ObservedObject, ...]:
+        """Calibrated horizontal depth scan just above the belt, with labelled returns.
+
+        Infer front-face center from the nearest-depth strip and known carton dimensions.
+        Missing/occluded parcels can disappear. Basket location is a fixed calibration.
+        """
+        self.clock.capture()
+        origin = np.array([0.86, 0.0, BELT_Z + 0.006])
+        ids = np.empty(len(self._rays), dtype=np.int32)
+        depth = np.empty(len(self._rays))
+        groups = np.array([1, 0, 0, 1, 0, 0], dtype=np.uint8)
+        mujoco.mj_multiRay(
+            self.model, self.data, origin, self._rays.ravel(), groups, 1, -1, ids, depth, len(ids), 1.0
+        )
+        objects = [ObservedObject("basket", tuple(BASKET.tolist()))]
+        for name in PARCELS:
+            hits = ids == self._geom[name]
+            if not hits.any():
+                continue
+            near = float(depth[hits].min())
+            strip = hits & (depth < near + 0.0005)
+            y = float(np.mean(self._rays[strip, 1]) * near)
+            center = (float(origin[0] - near - BOX_HALF[0]), y, float(BELT_Z + BOX_HALF[2]))
+            objects.append(ObservedObject(name, center))
+        return tuple(objects)
+
+    def observe(self, frame: tuple[ObservedObject, ...]) -> CerebellumObs:
+        st = self.get_state()
+        return CerebellumObs(
+            self.clock.sim_time_s,
+            self.clock.captured_sim_time_s,
+            self.clock.wall_time_s,
+            st.q.tolist(),
+            st.dq.tolist(),
+            T_to_pose_wxyz(st.tcp_pose_base).tolist(),
+            st.gripper_width_m,
+            frame,
+        )
+
+    def _contacts(self, name):
+        target = self._geom[name]
+        return {int(b if a == target else a) for a, b in self.data.contact.geom if target == a or target == b}
+
+    def _extent(self, name):
+        return np.abs(self.data.body(name).xmat.reshape(3, 3)) @ BOX_HALF
+
+    def _grade(self):
+        r = self.result
+        pos = self.data.body("parcel_0").xpos
+        contacts = self._contacts("parcel_0")
+        touching = any(self._robot_geoms[i] for i in contacts)
+        if self._closing and r.intercept_error_vec_m is None:
+            # First physical contact or empty closure past the expected carton aperture.
+            if touching or self.data.qpos[self.finger_qpos_ids].sum() <= 2 * BOX_HALF[0]:
+                err = self.get_state().tcp_pose_base[:3, 3] - pos
+                r.grasp_attempt_sim_time_s = self.clock.sim_time_s
+                r.intercept_error_vec_m = err.tolist()
+                r.along_belt_error_m = float(err[1])
+        extent = self._extent("parcel_0")
+        if not r.lifted and pos[2] - extent[2] > BELT_Z + 0.015 and self.holds_object("parcel_0"):
+            r.lifted = True
+        other = self._contacts("parcel_1")
+        delta = self.data.body("parcel_1").xpos - self.data.body("belt").xpos
+        r.distractor_on_belt = bool(
+            self._geom["surface"] in other
+            and not any(self._robot_geoms[i] for i in other)
+            and np.all(np.abs(delta[:2]) + self._extent("parcel_1")[:2] <= BELT_HALF)
+        )
+        if not r.lifted:
+            return
+        inside = (
+            np.all(np.abs(pos[:2] - BASKET[:2]) + extent[:2] <= INNER)
+            and pos[2] + extent[2] <= RIM
+            and pos[2] - extent[2] >= BASKET[2] - 0.002
+        )
+        v = self.data.joint("parcel_0").qvel
+        settled = (
+            inside
+            and not touching
+            and self._geom["floor"] in contacts
+            and np.linalg.norm(v[:3]) < 0.01
+            and np.linalg.norm(v[3:]) < 0.1
+        )
+        self._rest_steps = self._rest_steps + 1 if settled else 0
+        r.released_stable = self._rest_steps >= 20
+        v1 = self.data.joint("parcel_1").qvel
+        stable = (
+            settled
+            and r.distractor_on_belt
+            and np.linalg.norm(v1[3:]) < 0.1
+            and np.linalg.norm(v1[:3] - [0, self.belt_speed_m_s, 0]) < 0.005
+        )
+        self._stable_steps = self._stable_steps + 1 if stable else 0
+        r.score = 60 if inside else 35
+        if r.released_stable:
+            r.score = 90 if r.distractor_on_belt else 75
+            if self._stable_steps >= 60:
+                r.score = 100
+        # Running maximum for AT only. Losing a physical condition reduces final Score.
+        best = max(r.milestones_wall_s, default=0)
+        for level in (35, 60, 75, 90, 100):
+            if best < level <= r.score:
+                t = min(self.clock.wall_time_s, r.wall_budget_s)
+                r.milestones_wall_s[level] = t
+                r.at_score += (level - best) * (1 - t / r.wall_budget_s)
+                best = level
+
+    def physics_step(self):
+        self._physics_step()
+        mujoco.mj_forward(self.model, self.data)
+        self._grade()
+
+    def execute_chunk(self, chunk: ShortActionChunk):
+        for row in chunk.actions:
+            if self.estop_latched:
+                raise RuntimeError("E-STOP latched")
+            if self.clock.wall_time_s + 0.05 / (self.mode.realtime_factor or 1) > self.result.wall_budget_s:
+                return
+            start = self.data.ctrl[self.arm_act_ids].copy()
+            if chunk.mode == "joint_abs":
+                goal = np.array(row[:7])
+                if self.check_collision(goal):
+                    self._reject("unsafe joint goal")
+            else:
+                pos = np.array(row[:3])
+                if chunk.mode == "tcp_delta":
+                    pos += self.get_state().tcp_pose_base[:3, 3]
+                goal = self._top_down_ik(pos, start)
+            delta = goal - start
+            delta *= min(1.0, self.max_dq_step / max(1e-9, float(np.max(np.abs(delta)))))
+            if self.check_collision(start + delta):
+                self._reject("unsafe intermediate command")
+            if self.result.first_action_sim_time_s is None:
+                self.result.first_action_sim_time_s = self.clock.sim_time_s
+            self._closing = row[-1] < 2 * BOX_HALF[0]
+            self._grip_cmd_width = row[-1]
+            self.data.ctrl[self.grip_act_id] = self._width_to_ctrl(row[-1])
+            i = 0
+
+            def interpolate():
+                nonlocal i
+                i += 1
+                self.data.ctrl[self.arm_act_ids] = start + delta * (i / 10)
+                self.physics_step()
+
+            self.clock.advance_control(interpolate)
+
+    def run(
+        self, policy: Cerebellum, *, brain_latency_s: float = 2.0, decision_latency_s: float = 0.01
+    ) -> EpisodeResult:
+        """Run one fresh rollout. The first camera exposure precedes any brain delay."""
+        if not all(math.isfinite(x) and x >= 0 for x in (brain_latency_s, decision_latency_s)):
+            raise ValueError("Invalid latency")
+        policy.reset(BrainDirective())
+        self.reset_episode()
+        r = self.result
+        control_s = 0.05 / (self.mode.realtime_factor or 1)
+        while self.clock.wall_time_s + control_s <= r.wall_budget_s:
+            start = self.clock.wall_time_s
+            frame = self.capture()
+            delay = decision_latency_s + (brain_latency_s if not r.telemetry else 0)
+            self.clock.advance_wall(min(delay, r.wall_budget_s - start), self.physics_step)
+            if self.clock.wall_time_s >= r.wall_budget_s:
+                break
+            try:
+                step = policy.tick(self.observe(frame))
+            except Exception:
+                self.stop()
+                raise
+            if not self.virtual:
+                self.clock.advance_wall(0, self.physics_step)
+            r.telemetry.append(
+                dict(
+                    sim_time_s=self.clock.sim_time_s,
+                    wall_time_s=self.clock.wall_time_s,
+                    captured_sim_time_s=self.clock.captured_sim_time_s,
+                    frame_age_s=self.clock.frame_age_s,
+                    decision_latency_s=self.clock.wall_time_s - start,
+                    clock_lag_s=self.clock.clock_lag_s,
+                    phase=step.phase,
+                    event=step.event.value,
+                )
+            )
+            if self.clock.wall_time_s > r.wall_budget_s:
+                break
+            if step.event != GuardEvent.RUNNING:
+                r.termination = step.event.value
+                if step.event == GuardEvent.ABORT:
+                    self.stop()
+                break
+            self.execute_chunk(step.chunk)
+        r.success = r.score == 100 and r.termination == GuardEvent.DONE.value
+        for name in PARCELS:
+            r.final_positions_m[name] = self.get_object_pos(name).tolist()
+            r.final_speeds_m_s[name] = float(np.linalg.norm(self.data.joint(name).qvel[:3]))
+        return r

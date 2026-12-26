@@ -57,6 +57,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--fast", action="store_true", help="Codex CLI only: enable service_tier=fast")
     p_rep.add_argument("--max-rounds", type=int, default=5)
 
+    p_pick = sub.add_parser("pick-parcel-rsi", help="Evaluate and improve a reactive conveyor policy in MuJoCo")
+    p_pick.add_argument("--backend", choices=["mock", "openai", "codex"], default="mock")
+    p_pick.add_argument("--model")
+    p_pick.add_argument("--output-dir", type=Path, default=Path("logs/pick-parcel-rsi"))
+    p_pick.add_argument("--brain-latency-s", type=float, default=2.0)
+    p_pick.add_argument("--decision-latency-s", type=float, default=0.01)
+    p_pick.add_argument("--belt-speed-m-s", type=float, default=0.022)
+    p_pick.add_argument("--budget-s", type=float, default=12.0, help="Simulation seconds per trial")
+    p_pick.add_argument("--real-clock", action="store_true", help="Pace physics with the monotonic wall clock")
+
     p_web = sub.add_parser("web", help="Launch Franka-GPT Visual Web Studio (live camera + thinking stream + NL console)")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
@@ -70,6 +80,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.cmd == "pick-parcel-rsi":
+        from franka_rsi.cerebellum.cross_timing_rsi import CerebellumEvolutionEngine, Experiment
+
+        experiment = Experiment(
+            belt_speed_m_s=args.belt_speed_m_s, brain_latency_s=args.brain_latency_s,
+            decision_latency_s=args.decision_latency_s, budget_s=args.budget_s, virtual=not args.real_clock,
+        )
+        engine = CerebellumEvolutionEngine(args.backend, model=args.model, experiment=experiment)
+        report = engine.run(args.output_dir)
+        print(json.dumps({"accepted": report["accepted"], "cause": report["diagnosis"]["cause"],
+                          "report": str(args.output_dir / "report.json")}))
+        return 0 if report["accepted"] else 1
 
     if args.cmd == "real2sim":
         sg, _raw = scene_graph_from_npz(args.npz, scene_id=args.scene_id)
