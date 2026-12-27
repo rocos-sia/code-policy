@@ -1,0 +1,33 @@
+[
+  {
+    "distance": 0.07592104833130711,
+    "evidence": [
+      "ac78ec78ce7b34a14fee76cd7296d7c92316756fc132952b6c40aae672fe53d1",
+      "0e31d6ada5c6c5fc2b1904c2134b3391c727aabf335b13b3ffd0640a39c93781",
+      "2e5c517f455c01a825aeff98aae937f05b58abbcab2c9dc855db694ca4e67301",
+      "659fa26bb5f390051531536ac3bd4f5c2911aae1da45f4281daf8c2f6940290e"
+    ],
+    "program": {
+      "amplitude": null,
+      "clearance": 0.056,
+      "crawl": 0.0043,
+      "margin": 0.0028,
+      "model": {
+        "coef": [
+          0.0028,
+          0.006945156203760867
+        ],
+        "powers": [
+          0,
+          1
+        ],
+        "radial": []
+      },
+      "retreat": "reverse",
+      "speed": 0.006,
+      "zone": 0.033
+    },
+    "source": "bea76d3660ba4ea56cd4ff817af9e40b6a8acef028fffc9888b95ce963497c06",
+    "tau": 0.05
+  }
+]
