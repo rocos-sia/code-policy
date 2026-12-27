@@ -6,6 +6,8 @@ from P1 Real2Sim that includes Franka Panda) in the canonical `panda_link0` base
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import threading
@@ -38,6 +40,26 @@ MENAGERIE_PANDA_XML = MENAGERIE_PANDA_DIR / "panda.xml"
 
 ARM_JOINT_NAMES = tuple(f"joint{i}" for i in range(1, 8))
 FINGER_JOINT_NAMES = ("finger_joint1", "finger_joint2")
+
+_TICKS = ContextVar("physical_ticks", default=None)
+
+
+@contextmanager
+def measure_sim_steps():
+    """Count integrations across scenes, including an episode aborted by IK."""
+    counter = [0]
+    token = _TICKS.set(counter)
+    try:
+        yield counter
+    finally:
+        _TICKS.reset(token)
+
+
+def integrate_step(model, data):
+    mujoco.mj_step(model, data)
+    counter = _TICKS.get()
+    if counter is not None:
+        counter[0] += 1
 
 
 class MuJoCoEnv(RobotEnv):
@@ -369,7 +391,7 @@ class MuJoCoEnv(RobotEnv):
                 self.data.qfrc_applied[v_idx] = base_closing_f * ramp
             else:
                 self.data.qfrc_applied[v_idx] = 0.0
-        mujoco.mj_step(self.model, self.data)
+        integrate_step(self.model, self.data)
         # Enforce mechanical end-stops [0.0, 0.04] m per finger (preventing negative width artifacts)
         clamped = False
         for q_idx, v_idx in zip(self.finger_qpos_ids, self.finger_qvel_ids):

@@ -85,11 +85,12 @@ def summarize_trials(trials, limit):
                for t in trials)
     n = len(trials)
     result = dict(n_trials=n, sr=hits / n, safe_sr=safe / n, safe_peak_force_n=limit,
-                  steps=sum(t["steps"] for t in trials), insertions=len(peaks),
+                  steps=sum(t["steps"] for t in trials), insertions=0 if "velocity_m_s" in trials[0] else len(peaks),
                   mean_peak_force_n=mean(peaks) if peaks else None,
                   max_peak_force_n=max(peaks, default=None),
                   overload_rate=sum(p > limit for p in peaks) / len(peaks) if peaks else None)
     if "lifted" in trials[0]:
+        result["insertions"] = sum(t.get("insert_steps", 0) > 0 for t in trials)
         lifts = sum(t["lifted"] for t in trials)
         result.update(lifted=lifts, stage1_sr=lifts / n, stage2_sr=hits / lifts if lifts else None)
     return result
@@ -111,17 +112,26 @@ class Skill:
     motion: bool = False
 
 
-def evaluate(case, skill, *, audit):
+def evaluate(case, skill, *, audit, monitor=False):
     """Independent actors receive student observations only. Always restart the controller."""
     limit = skill.body.contact_force_limit_n
     seed = case.seed + (50 if audit else 0)
     if case.family == "moving_grasp":
-        trials = [asdict(dyn.evaluate_dynamic(case.fault, v, seed=seed+i+1, params=skill.conveyor.params))
+        trials = [asdict(dyn.evaluate_dynamic(case.fault, v, seed=seed+i+1, params=skill.conveyor.params,
+                                              monitor=monitor))
                   for i, v in enumerate(case.speeds(audit))]
+        if monitor:
+            for trial in trials:
+                trial["peak_force_n"] = trial.pop("peak_contact_force_n")
     elif case.family == "assembly":
         trials = [asdict(DynamicPickAndInsert(seed=seed+i+1, speed_m_s=v, fault=case.fault).rollout(
-            motion=skill.motion, body=skill.body, contact_skill=skill.contact))
+            motion=skill.motion, body=skill.body, contact_skill=skill.contact, monitor=monitor))
             for i, v in enumerate(case.speeds(audit))]
+        if monitor:
+            for trial in trials:
+                trial["insert_peak_force_n"] = trial["peak_force_n"]
+                trial["peak_force_n"] = max(trial["pick_peak_force_n"], trial["peak_force_n"] or 0)
+                trial["safe_success"] = trial["success"] and trial["peak_force_n"] <= limit
     else:
         task = _contact_task(case, audit, limit)
         trials = []
@@ -172,8 +182,9 @@ _REUSE = {
 class Session:
     """One fresh sandbox-facing task. Scoring layouts are never used for decisions."""
 
-    def __init__(self, case, limit, budget, library):
+    def __init__(self, case, limit, budget, library, *, on_validation=None):
         self.case, self.library = case, library
+        self.on_validation = on_validation
         self.budget = budget
         self.remaining = Budget.new(**budget)
         self.local = _contact_task(case, False, limit)
@@ -256,15 +267,28 @@ class Session:
         cap = self.bound(tool)
         if cap > self.remaining.steps:
             raise ValueError("Insufficient budget for validation")
-        candidate, training, evidence = self._apply(tool)
+        if self.on_validation is None:
+            candidate, training, evidence = self._apply(tool)
+        else:
+            count = 0
+
+            def observe(layout, result):
+                nonlocal count
+                self.on_validation(f"{tool}/training/{count}", [asdict(result)])
+                count += 1
+
+            with peg.training_audit(observe):
+                candidate, training, evidence = self._apply(tool)
         diagnostic = tool == "check_realizability"
         if diagnostic:
             check = evidence["realizability_check"]
             self.probes[tool] = {k: check[k] for k in ("realizable", "sr_gap")}
             metrics, validation, episodes = self.metrics, 0, 0
         else:
-            metrics = evaluate(self.case, candidate, audit=False)
-            metrics.pop("trials")
+            metrics = evaluate(self.case, candidate, audit=False, monitor=self.on_validation is not None)
+            trials = metrics.pop("trials")
+            if self.on_validation is not None:
+                self.on_validation(tool, trials)
             validation, episodes = metrics["steps"], metrics["n_trials"]
         spent = training + validation
         if not 0 < spent <= cap:

@@ -51,6 +51,7 @@ class AssemblyResult:
     safe_success: bool = False
     score: int = 0
     failure: str | None = None
+    pick_peak_force_n: float | None = None
 
 
 class _LiftPolicy(_ConveyorPolicy):
@@ -112,10 +113,11 @@ class DynamicPickAndInsert:
     seed: int = 0
     speed_m_s: float = 0.08
     fault: DynamicFault = DynamicFault()
+    fixture: PegHoleSpec | None = None
 
     def rollout(
         self, *, motion: bool = False, body: RobotBodyModel | None = None,
-        contact_skill: ContactSkill | None = None,
+        contact_skill: ContactSkill | None = None, teacher=None, monitor=False,
     ) -> AssemblyResult:
         """Run one independent trial, with static grasp + geometric descent by default."""
         body = body if body is not None else RobotBodyModel()
@@ -129,8 +131,12 @@ class DynamicPickAndInsert:
             belt_accel_m_s2=self.fault.belt_accel_m_s2,
         )
         policy = _LiftPolicy(motion, body)
+        monitor = monitor or self.fixture is not None
+        if teacher is not None:
+            policy.privileged_drive = (self.speed_m_s, self.fault.belt_accel_m_s2)
         with closing(_MeasuredPick(
             TimingMode.ONLINE_REALTIME, layout=layout, budget_s=EVAL_MAX_STEPS / _PHYSICS_HZ,
+            measure_contacts=monitor, target_slot=self.seed % 2 if monitor else 0,
         )) as env:
             result = env.run(policy, decision_latency_s=0.0)
             steps = round(env.data.time / env.model.opt.timestep)
@@ -143,6 +149,7 @@ class DynamicPickAndInsert:
                 grasp_attempt_sim_time_s=result.grasp_attempt_sim_time_s,
                 intercept_error_vec_m=None if error is None else tuple(error),
                 lifted=lifted, pick_steps=steps, steps=steps,
+                pick_peak_force_n=env.peak_contact_force_n if monitor else None,
             )
             if not lifted or error is None:
                 return replace(pick, failure="lift")
@@ -151,6 +158,11 @@ class DynamicPickAndInsert:
             camera_error = np.asarray(layout.camera_bias_xy_m) - body.camera_bias_xy_m
             handoff = env.handoff(pick, camera_error)
 
+        if self.fixture is not None:
+            handoff = replace(
+                handoff, tilt_rad=handoff.tilt_rad + self.fixture.tilt_rad,
+                pos_error_xy_m=tuple(a + b for a, b in zip(handoff.pos_error_xy_m, self.fixture.pos_error_xy_m)),
+            )
         # Reject unrepresentable transfers without clipping away bad grasps.
         if math.hypot(*handoff.pos_error_xy_m) >= 0.02 or abs(handoff.tilt_rad) > 0.1:
             return replace(handoff, failure="handoff")
@@ -161,13 +173,17 @@ class DynamicPickAndInsert:
             clearance_m=rng.uniform(0.001, 0.0013), friction=rng.uniform(0.65, 0.95),
             force_noise_std=0.015,
         )
-        insertion = PegInHoleEnv(spec, seed=self.seed, allow_privileged=False)
+        if self.fixture is not None:
+            spec = replace(self.fixture, pos_error_xy_m=handoff.pos_error_xy_m, tilt_rad=handoff.tilt_rad)
+        insertion = PegInHoleEnv(spec, seed=self.seed, allow_privileged=teacher is not None)
         controller = copy.copy(skill.policy)
         if isinstance(controller, _SoftRimResidual):
             controller.set_force_limit(body.contact_force_limit_n, handoff=True)
         obs = insertion.student_obs()
         while not insertion.done:
-            obs = insertion.step(controller({key: obs[key] for key in skill.keys}))
+            action = (teacher(insertion, obs) if teacher is not None
+                      else controller({key: obs[key] for key in skill.keys}))
+            obs = insertion.step(action)
         outcome = insertion.result()
         return replace(
             handoff, steps=steps + outcome.steps, insert_steps=outcome.steps,

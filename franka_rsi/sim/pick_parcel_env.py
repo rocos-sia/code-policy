@@ -76,7 +76,7 @@ class LayoutSpec:
             raise ValueError("Expected finite layout coordinates, offsets, speed, acceleration and delays")
         outer = INNER + 0.01
         if not (
-            0 <= self.belt_speed_m_s <= 0.1
+            -0.1 <= self.belt_speed_m_s <= 0.1
             and -0.2 <= self.target_y_m <= 0.10
             and abs(self.target_x_m - BELT_X) + BOX_HALF[0] <= BELT_HALF[0]
             and abs(self.distractor_y_m) + BOX_HALF[1] <= BELT_HALF[1]
@@ -203,7 +203,13 @@ class PickParcelEnv(MuJoCoEnv):
         belt_accel_m_s2: float = LayoutSpec.belt_accel_m_s2,
         virtual: bool = True,
         budget_s: float = 12.0,
+        target_slot: int = 0,
+        measure_contacts: bool = False,
     ):
+        if type(target_slot) is not int or target_slot not in (0, 1):
+            raise ValueError("Expected one of two labelled parcel slots")
+        self.target_slot = target_slot
+        self.measure_contacts = measure_contacts
         self.mode = TimingMode(mode)
         if not _finite(budget_s) or not 0 < budget_s <= 160:
             raise ValueError("Invalid simulation budget")
@@ -282,6 +288,7 @@ class PickParcelEnv(MuJoCoEnv):
             self.data.joint(name).qvel[1] = self.belt_speed_m_s
         mujoco.mj_forward(self.model, self.data)
         self._grip_force_n = 8
+        self.peak_contact_force_n = 0.0
         self._rest_steps = self._stable_steps = 0
         self._closing = False
         # Use the same nanosecond resolution as SimulationClock. Round a partial tick up.
@@ -307,7 +314,10 @@ class PickParcelEnv(MuJoCoEnv):
             self.model, self.data, origin, self._rays.ravel(), groups, 1, -1, ids, depth, len(ids), 1.0
         )
         objects = [ObservedObject("basket", self.basket_xyz.tolist())]
-        for name in PARCELS:
+        # Randomize the public target identity independently of the referee's
+        # private body names. Keep the camera output in public label order.
+        for i, label in enumerate(PARCELS):
+            name = PARCELS[i ^ self.target_slot]
             hits = ids == self._geom[name]
             if not hits.any():
                 continue
@@ -316,7 +326,7 @@ class PickParcelEnv(MuJoCoEnv):
             y = float(np.mean(self._rays[strip, 1]) * near)
             dx, dy = self.layout.camera_bias_xy_m
             center = (float(origin[0] - near - BOX_HALF[0] + dx), float(y + dy), float(BELT_Z + BOX_HALF[2]))
-            objects.append(ObservedObject(name, center))
+            objects.append(ObservedObject(label, center))
         return tuple(objects)
 
     def observe(self, frame: tuple[ObservedObject, ...]) -> CerebellumObs:
@@ -406,7 +416,7 @@ class PickParcelEnv(MuJoCoEnv):
             return
         if self.layout.belt_accel_m_s2:
             speed = self.belt_speed_m_s + self.layout.belt_accel_m_s2 * self.data.time
-            self.data.actuator("motor").ctrl[0] = min(0.1, max(0.0, speed))
+            self.data.actuator("motor").ctrl[0] = min(0.1, max(-0.1, speed))
         if self._grip_queue:
             # Delay both opening and closing in physics ticks, including time spent
             # waiting for a decision. The squeeze and the referee follow the actuator.
@@ -420,6 +430,19 @@ class PickParcelEnv(MuJoCoEnv):
 
     def physics_step(self):
         self._physics_step()
+        if self.measure_contacts:
+            # Peak resultant at any individual robot/external contact, before
+            # mj_forward replaces the solver forces for this integration tick.
+            wrench = np.empty(6)
+            for i, (a, b) in enumerate(self.data.contact.geom):
+                if self._robot_geoms[a] != self._robot_geoms[b]:
+                    mujoco.mj_contactForce(self.model, self.data, i, wrench)
+                    force = float(np.linalg.norm(wrench[:3]))
+                    if not math.isfinite(force):
+                        raise FloatingPointError("Non-finite grasp force")
+                    self.peak_contact_force_n = max(self.peak_contact_force_n, force)
+            if self.data.warning.number.any():
+                raise FloatingPointError("MuJoCo warning during grasp")
         mujoco.mj_forward(self.model, self.data)
         self._grade()
 
@@ -467,7 +490,7 @@ class PickParcelEnv(MuJoCoEnv):
             raise ValueError("Cannot override the startup latency of a fixed layout")
         if not all(_finite(x) and x >= 0 for x in (brain_latency_s, decision_latency_s)):
             raise ValueError("Invalid latency")
-        policy.reset(BrainDirective())
+        policy.reset(BrainDirective(target_id=PARCELS[self.target_slot]))
         self.reset_episode()
         r = self.result
         control_s = 0.05 / (self.mode.realtime_factor or 1)
@@ -495,7 +518,7 @@ class PickParcelEnv(MuJoCoEnv):
                     frame_age_s=obs.frame_age_s,
                     tcp_xyz=list(obs.tcp_pose_wxyz[:3]),
                     gripper_width_m=obs.gripper_width_m,
-                    parcel_0_xyz=observed.get("parcel_0"),
+                    parcel_0_xyz=observed.get(PARCELS[self.target_slot]),
                     basket_xyz=observed.get("basket"),
                     decision_latency_s=self.clock.wall_time_s - start,
                     clock_lag_s=self.clock.clock_lag_s,

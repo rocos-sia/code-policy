@@ -399,6 +399,33 @@ PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
 
 使用 MuJoCo 3.3.6。两次晋升后，U0、U1、U2 在相同预算下进行冻结配对盲测。查看 `report.md`、`figures.json` 和逐回合 `report.json`。Codex 后端最多调用模型两次，会消耗额度。详见[复现方法、判据和局限](docs/VISION_RSI_V4.md)。
 
+### L5 Iteration 1 · 冻结盲测与缺陷驱动课程
+
+```bash
+PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  /home/rocos/miniconda3/envs/franka-gpt/bin/python -B -m franka_rsi.main \
+  l5-curriculum-check --output-dir logs/l5-curriculum/check
+```
+
+命令重新运行 MuJoCo 3.3.6，不发起 Codex 请求。U0 沿用 V4 的固定工具顺序。U1 和 U2 的程序来自
+`logs/vision-rsi/live-codex-v4` 中已晋升的两个版本，随包保存源码和父子 SHA-256，运行前校验并送入原有沙箱。
+每个策略在独立布局上获得相同的校准预算，校准与盲测共享身体偏差。改进器只见观测接口、工具、预算和验证统计，峰值按力限归一化。
+最终评分时禁用教师。组合任务把抓起后的实测偏移和倾角传给插孔环境，两场景间的搬运轨迹未仿真。
+安全判据使用抓取阶段各机器人外部接触点的最大合力与插孔阶段传感器峰值中的较大者。未执行插孔时该阶段的峰值为空。
+
+设置 `RUABENCH_ROOT` 可切换本地目录。缺少检出目录时读取随包的 32 项原子和 10 项留出组合任务快照。
+目录中的技能标签按论文词表本地标注。六项工作流可执行对应 MuJoCo 子技能，留出组合任务不参加训练。
+Isaac Sim 和 USD 资产的可用性单独记录，报告不包含 RUABench 官方分数。
+
+| 文件 | 判读方式 |
+|---|---|
+| `report.md` 和 `blind_audit.json` | 12 项冻结任务各跑 3 个配对布局，以任务为单位重采样 10000 次。若所有任务上的差值都相同，区间会退化，不能证明两策略等效。 |
+| `capability_profile.json` | U2 在五维能力与三个领域上的实测统计。每格缺陷为 `1 - safe_sr × (1 - overload_rate)`，按各格回合数加权，未观测格留空。 |
+| `generated_curriculum.json` | `tasks` 只含通过的训练任务。`screening` 保留全部候选及判据。v0 与特权教师每项各跑 5 次，安全成功率分别须低于 50% 和达到 80%，教师不得卡死。 |
+| `failure_kb.json` | 按序追加失败、超限和筛选证据。盲测仅存冻结任务引用和结果，不进入训练指纹聚类。只有宿主可以读取完整档案。 |
+
+同一输出目录会延续既有失败历史并生成下一波任务。要独立复现实验的第一波，可指定一个新的空目录。
+
 ---
 
 ## 9. 统一坐标系、安全边界与技能编写规范

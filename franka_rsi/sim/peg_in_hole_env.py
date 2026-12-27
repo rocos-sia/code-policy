@@ -13,7 +13,7 @@ import numpy as np
 
 from franka_rsi.adapters.pin_ik_solver import PinIKSolver
 from franka_rsi.core.frames import DEFAULT_TCP_OFFSET, Q_READY, top_down_tcp_pose
-from franka_rsi.sim.mujoco_env import MENAGERIE_PANDA_XML
+from franka_rsi.sim.mujoco_env import MENAGERIE_PANDA_XML, integrate_step
 
 DT = 0.005
 RADIUS = 0.012
@@ -274,7 +274,7 @@ class PegInHoleEnv:
     def privileged_state(self) -> dict:
         if not self.allow_privileged:
             raise PermissionError("Ground truth disabled")
-        return {"tip_relative_m": self._tip - self._hole}
+        return {"tip_relative_m": self._tip - self._hole, "tilt_rad": self._spec.tilt_rad}
 
     def fork(self) -> PegInHoleEnv:
         """Copy integration and controller state, leaving the live trajectory untouched."""
@@ -338,7 +338,7 @@ class PegInHoleEnv:
         if q is None or np.max(np.abs(q - d.qpos[:7])) > 0.04:
             raise RuntimeError(f"Unsafe IK step at tick {self.steps}")
         d.ctrl[:7] = q
-        mujoco.mj_step(self._model, d)
+        integrate_step(self._model, d)
         applied_force = float(np.linalg.norm(d.sensordata[:3] - self._tare[:3]))
         mujoco.mj_forward(self._model, d)
         self.steps += 1
@@ -348,8 +348,8 @@ class PegInHoleEnv:
         force = float(np.linalg.norm(self._wrench[:3]))
         depth = float(RIM_Z - self._tip[2])
         radius = np.linalg.norm((self._tip - self._hole)[:2])
-        if not math.isfinite(force + applied_force + depth):
-            raise FloatingPointError("Non-finite physical state")
+        if d.warning.number.any() or not math.isfinite(force + applied_force + depth):
+            raise FloatingPointError("MuJoCo warning or non-finite physical state")
         self.peak_force_n = max(force, applied_force, self.peak_force_n)
         self.max_depth_m = max(depth, self.max_depth_m)
         self._contacts += int(self._pin_id in d.contact.geom)

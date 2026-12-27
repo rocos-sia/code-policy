@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
@@ -37,6 +39,17 @@ from franka_rsi.sim.peg_in_hole_env import (
 TEACHER = TeacherSpec("privileged_sim", True, "action_target")
 BRANCH_TEACHER = TeacherSpec("sim_branch_search", True, "recovery_branch")
 BLIND_KEYS = OBS_KEYS[:3]
+_TRAINING_AUDIT = ContextVar("training_audit", default=None)
+
+
+@contextmanager
+def training_audit(observer):
+    """T0 hook for individual demos and probes usually reduced to tool averages."""
+    token = _TRAINING_AUDIT.set(observer)
+    try:
+        yield
+    finally:
+        _TRAINING_AUDIT.reset(token)
 
 
 def _descent(z):
@@ -284,6 +297,9 @@ def _rollout(spec, policy, *, teacher_mode=None, samples=None, blind=False, teac
         residual_mm = (action - base) * 1000
         cost += 0.002 + 0.0002 * float(residual_mm @ residual_mm)
     result = env.result()
+    observe = _TRAINING_AUDIT.get()
+    if observe is not None:
+        observe(spec, result)
     # Depth increments telescope to final progress. Peak load charges even a brief impact.
     reward = 10 * result.success + result.depth_m / TARGET_DEPTH - 0.02 * result.peak_force_n - cost
     return Trial(result, interventions, reward, float(np.std(actions, axis=0).mean()))

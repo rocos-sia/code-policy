@@ -1,0 +1,585 @@
+{
+  "source": "https://github.com/RLinf/RUABench",
+  "revision": "6a2f0845b0ec2532c1851e2f3bf6b33c5f51b0eb",
+  "embodiment": "panda_single",
+  "annotations": "IDs and primary axes from ruabench/task/catalogue.json. Selected public defaults from atomic task.yaml only. Names and additional axes from arXiv 2612.25287v1 Appendix F. Skill tags assigned locally using its Figure 4 single-arm vocabulary.",
+  "tasks": [
+    {
+      "number": 1,
+      "ruabench_id": "C-TR-01",
+      "workflow": "pick_parcel",
+      "workflow_name": "Pick Parcel",
+      "split": "atomic",
+      "capability_axes": ["target_selection", "motion_prediction"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {
+        "belt_speed_m_s": 0.022,
+        "numbered_parcels": true,
+        "parcel_count_range": [3, 6],
+        "required_dwell_s": 0.3,
+        "timed_parcel_intercept": true,
+        "max_env_steps": 32000
+      }
+    },
+    {
+      "number": 2,
+      "ruabench_id": "C-TR-02",
+      "workflow": "sort_parcels",
+      "workflow_name": "Sort Parcels",
+      "split": "atomic",
+      "capability_axes": ["target_selection", "motion_prediction"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {
+        "belt_speed_m_s": 0.022,
+        "required_dwell_s": 0.3,
+        "timed_carton_intercept": true,
+        "max_env_steps": 32000
+      }
+    },
+    {
+      "number": 3,
+      "ruabench_id": "W-U15",
+      "workflow": "build_largest_number",
+      "workflow_name": "Build Largest Number",
+      "split": "atomic",
+      "capability_axes": ["target_selection", "precise_execution"],
+      "skill_tags": ["grasp", "flip", "place"],
+      "public_params": {
+        "carrier_speed_m_s": 0.004,
+        "inspection_dwell_s": 0.25,
+        "required_dwell_s": 0.5,
+        "start_after_s": 0,
+        "upright_tolerance_deg": 15,
+        "max_env_steps": 48000
+      }
+    },
+    {
+      "number": 4,
+      "ruabench_id": "W-U17",
+      "workflow": "match_rod_and_groove",
+      "workflow_name": "Match Rod and Groove",
+      "split": "atomic",
+      "capability_axes": ["precise_execution", "target_selection"],
+      "skill_tags": ["grasp", "uncover", "intercept", "place"],
+      "public_params": {
+        "carrier_speed_m_s": 0.009,
+        "inspection_dwell_s": 0.25,
+        "required_dwell_s": 0.5,
+        "start_after_s": 0,
+        "max_env_steps": 30000
+      }
+    },
+    {
+      "number": 5,
+      "ruabench_id": "W-U12",
+      "workflow": "probe_buttons",
+      "workflow_name": "Probe Buttons",
+      "split": "atomic",
+      "capability_axes": ["target_selection", "motion_prediction"],
+      "skill_tags": ["press"],
+      "public_params": {
+        "probe_release_delay_s": 5.0,
+        "release_s": 30.0,
+        "required_dwell_s": 0.5,
+        "max_env_steps": 22000
+      }
+    },
+    {
+      "number": 6,
+      "ruabench_id": "F-DEV-01",
+      "workflow": "fill_cup",
+      "workflow_name": "Fill Cup",
+      "split": "atomic",
+      "capability_axes": ["reactive_control", "precise_execution"],
+      "skill_tags": ["grasp", "press", "place"],
+      "public_params": {
+        "process_rate": 1,
+        "required_dwell_s": 0.5,
+        "visual_hz": 25,
+        "max_env_steps": 18000
+      }
+    },
+    {
+      "number": 7,
+      "ruabench_id": "D-LEAK-02",
+      "workflow": "stop_leak",
+      "workflow_name": "Stop Leak",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["grasp", "turn", "place"],
+      "public_params": {
+        "process_rate": 1,
+        "required_dwell_s": 0.6,
+        "visual_hz": 25,
+        "max_env_steps": 22000
+      }
+    },
+    {
+      "number": 8,
+      "ruabench_id": "L-DISTILL-01",
+      "workflow": "collect_distillate",
+      "workflow_name": "Collect Distillate",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["grasp", "place"],
+      "public_params": {
+        "required_dwell_s": 0.7,
+        "visual_hz": 10,
+        "max_env_steps": 36000
+      }
+    },
+    {
+      "number": 9,
+      "ruabench_id": "W-U01",
+      "workflow": "slice_banana",
+      "workflow_name": "Slice Banana",
+      "split": "atomic",
+      "capability_axes": ["precise_execution", "long_horizon_planning"],
+      "skill_tags": ["grasp", "intercept", "slice", "place"],
+      "public_params": {
+        "belt_speed_m_s": 0.009,
+        "required_dwell_s": 0.5,
+        "max_env_steps": 24000
+      }
+    },
+    {
+      "number": 10,
+      "ruabench_id": "W-U02",
+      "workflow": "stack_bowls",
+      "workflow_name": "Stack Bowls",
+      "split": "atomic",
+      "capability_axes": ["precise_execution", "long_horizon_planning"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {
+        "carrier_speed_m_s": 0.009,
+        "required_dwell_s": 0.5,
+        "start_after_s": 0,
+        "max_env_steps": 22000
+      }
+    },
+    {
+      "number": 11,
+      "ruabench_id": "W-U03",
+      "workflow": "slot_tools",
+      "workflow_name": "Slot Tools",
+      "split": "atomic",
+      "capability_axes": ["precise_execution", "target_selection"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {
+        "carrier_speed_m_s": 0.009,
+        "required_dwell_s": 0.5,
+        "start_after_s": 0,
+        "max_env_steps": 30000
+      }
+    },
+    {
+      "number": 12,
+      "ruabench_id": "W-U07",
+      "workflow": "hang_mug",
+      "workflow_name": "Hang Mug",
+      "split": "atomic",
+      "capability_axes": ["motion_prediction", "precise_execution"],
+      "skill_tags": ["grasp", "intercept", "hang"],
+      "public_params": {
+        "carrier_speed_m_s": 0.009,
+        "required_dwell_s": 0.5,
+        "start_after_s": 0,
+        "max_env_steps": 22000
+      }
+    },
+    {
+      "number": 13,
+      "ruabench_id": "W-U08",
+      "workflow": "stamp_sheets",
+      "workflow_name": "Stamp Sheets",
+      "split": "atomic",
+      "capability_axes": ["motion_prediction", "precise_execution"],
+      "skill_tags": ["grasp", "intercept", "press"],
+      "public_params": {
+        "carrier_speed_m_s": 0.009,
+        "lift_dwell_s": 0.25,
+        "paper_count": 5,
+        "press_dwell_s": 0.25,
+        "required_dwell_s": 0.5,
+        "start_after_s": 0,
+        "max_env_steps": 36000
+      }
+    },
+    {
+      "number": 14,
+      "ruabench_id": "W-U14",
+      "workflow": "reload_order",
+      "workflow_name": "Reload Order",
+      "split": "atomic",
+      "capability_axes": ["target_selection", "long_horizon_planning"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {
+        "carrier_speed_m_s": 0.009,
+        "order_update_s": 30,
+        "required_dwell_s": 0.5,
+        "start_after_s": 0,
+        "max_env_steps": 22000
+      }
+    },
+    {
+      "number": 15,
+      "ruabench_id": "L-TITRATE-01",
+      "workflow": "titrate_solution",
+      "workflow_name": "Titrate Solution",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["turn"],
+      "public_params": {
+        "max_closed_speed_rad_s": 0.05,
+        "required_dwell_s": 0.5,
+        "visual_hz": 100,
+        "max_env_steps": 48000
+      }
+    },
+    {
+      "number": 16,
+      "ruabench_id": "L-EXTRACT-01",
+      "workflow": "separate_layers",
+      "workflow_name": "Separate Layers",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["grasp", "tip", "turn", "place"],
+      "public_params": {
+        "process_rate": 1.0,
+        "required_dwell_s": 0.5,
+        "visual_hz": 25,
+        "max_env_steps": 30000
+      }
+    },
+    {
+      "number": 17,
+      "ruabench_id": "BOOK-EXTRACT-01",
+      "workflow": "pull_yellow_book",
+      "workflow_name": "Pull Yellow Book",
+      "split": "atomic",
+      "capability_axes": ["precise_execution", "reactive_control"],
+      "skill_tags": ["grasp", "extract", "pull", "place"],
+      "public_params": {
+        "operation_clearance_m": 0.1,
+        "required_dwell_s": 0.5,
+        "max_env_steps": 36000
+      }
+    },
+    {
+      "number": 18,
+      "ruabench_id": "BASKET-RECOVER-01",
+      "workflow": "catch_balls",
+      "workflow_name": "Catch Balls",
+      "split": "atomic",
+      "capability_axes": ["motion_prediction"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {
+        "launch_speed_m_s": 0.308,
+        "release_interval_s": 10.0,
+        "release_start_s": 3.0,
+        "required_count": 3,
+        "required_dwell_s": 0.5,
+        "shot_count": 5,
+        "max_env_steps": 10600
+      }
+    },
+    {
+      "number": 19,
+      "ruabench_id": "COLD-RETRIEVE-01",
+      "workflow": "fetch_iced_drink",
+      "workflow_name": "Fetch Iced Drink",
+      "split": "atomic",
+      "capability_axes": ["reactive_control", "target_selection"],
+      "skill_tags": ["grasp", "pull", "extract", "place"],
+      "public_params": {
+        "required_dwell_s": 0.5,
+        "temperature_limit_c": 10,
+        "max_env_steps": 48000
+      }
+    },
+    {
+      "number": 20,
+      "ruabench_id": "CARTON-SHIP-01",
+      "workflow": "pack_and_ship_carton",
+      "workflow_name": "Pack and Ship Carton",
+      "split": "atomic",
+      "capability_axes": ["long_horizon_planning", "precise_execution"],
+      "skill_tags": ["grasp", "fold", "place"],
+      "public_params": {
+        "belt_speed_m_s": 0.0025,
+        "packing_dwell_s": 0.2,
+        "required_dwell_s": 2.0,
+        "max_env_steps": 60000
+      }
+    },
+    {
+      "number": 21,
+      "ruabench_id": "LID-PROP-01",
+      "workflow": "fetch_wrench",
+      "workflow_name": "Fetch Wrench",
+      "split": "atomic",
+      "capability_axes": ["precise_execution"],
+      "skill_tags": ["grasp", "prop", "extract", "place"],
+      "public_params": {
+        "required_dwell_s": 0.5,
+        "max_env_steps": 72000
+      }
+    },
+    {
+      "number": 22,
+      "ruabench_id": "WORD-ASSEMBLY-01",
+      "workflow": "spell_rondo",
+      "workflow_name": "Spell RONDO",
+      "split": "atomic",
+      "capability_axes": ["target_selection", "motion_prediction"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {
+        "alignment_tolerance_m": 0.018,
+        "feed_speed_m_s": 0.006,
+        "required_dwell_s": 0.7,
+        "max_env_steps": 130000
+      }
+    },
+    {
+      "number": 23,
+      "ruabench_id": "WIND-SHIELD-01",
+      "workflow": "block_wind",
+      "workflow_name": "Block Wind",
+      "split": "atomic",
+      "capability_axes": ["precise_execution", "target_selection"],
+      "skill_tags": ["grasp", "shield", "place"],
+      "public_params": {
+        "required_dwell_s": 2.0,
+        "wind_start_s": 40.0,
+        "max_env_steps": 24000
+      }
+    },
+    {
+      "number": 24,
+      "ruabench_id": "BALL-REFLECT-01",
+      "workflow": "bank_ball",
+      "workflow_name": "Bank Ball",
+      "split": "atomic",
+      "capability_axes": ["motion_prediction", "precise_execution"],
+      "skill_tags": ["grasp", "place", "intercept"],
+      "public_params": {
+        "release_start_s": 55.0,
+        "required_dwell_s": 0.6,
+        "max_env_steps": 19000
+      }
+    },
+    {
+      "number": 25,
+      "ruabench_id": "TRACK-CLEAR-01",
+      "workflow": "clear_track",
+      "workflow_name": "Clear Track",
+      "split": "atomic",
+      "capability_axes": ["motion_prediction", "target_selection"],
+      "skill_tags": ["grasp", "extract", "place"],
+      "public_params": {
+        "drive_speed_m_s": 0.013,
+        "required_dwell_s": 0.5,
+        "required_laps": 1,
+        "max_env_steps": 36000
+      }
+    },
+    {
+      "number": 26,
+      "ruabench_id": "CUP-SEARCH-01",
+      "workflow": "find_ball",
+      "workflow_name": "Find Ball",
+      "split": "atomic",
+      "capability_axes": ["target_selection", "motion_prediction"],
+      "skill_tags": ["grasp", "uncover", "intercept", "place"],
+      "public_params": {
+        "angular_speed_rad_s": 0.06,
+        "required_dwell_s": 0.5,
+        "max_env_steps": 18000
+      }
+    },
+    {
+      "number": 27,
+      "ruabench_id": "PANCAKE-FLIP-01",
+      "workflow": "sear_steak",
+      "workflow_name": "Sear Steak",
+      "split": "atomic",
+      "capability_axes": ["reactive_control", "precise_execution"],
+      "skill_tags": ["grasp", "scoop", "place"],
+      "public_params": {
+        "required_dwell_s": 0.6,
+        "max_env_steps": 36000
+      }
+    },
+    {
+      "number": 28,
+      "ruabench_id": "R-FOAM-01",
+      "workflow": "dose_antifoam",
+      "workflow_name": "Dose Antifoam",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["press"],
+      "public_params": {
+        "process_rate": 1,
+        "required_dwell_s": 0.5,
+        "visual_hz": 25,
+        "max_env_steps": 38000
+      }
+    },
+    {
+      "number": 29,
+      "ruabench_id": "R-PICKLE-01",
+      "workflow": "derust_plate",
+      "workflow_name": "Derust Plate",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["grasp", "dip", "place"],
+      "public_params": {
+        "required_dwell_s": 0.7,
+        "visual_hz": 10,
+        "max_env_steps": 36000
+      }
+    },
+    {
+      "number": 30,
+      "ruabench_id": "R-ELECTRORECOVERY-01",
+      "workflow": "plate_copper",
+      "workflow_name": "Plate Copper",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["grasp", "toggle"],
+      "public_params": {
+        "required_dwell_s": 2,
+        "visual_hz": 25,
+        "max_env_steps": 84000
+      }
+    },
+    {
+      "number": 31,
+      "ruabench_id": "R-IRON-OXYGEN-01",
+      "workflow": "burn_iron",
+      "workflow_name": "Burn Iron",
+      "split": "atomic",
+      "capability_axes": ["long_horizon_planning", "reactive_control"],
+      "skill_tags": ["grasp", "pull", "uncover", "place"],
+      "public_params": {
+        "required_dwell_s": 0.3,
+        "visual_hz": 10,
+        "max_env_steps": 60000
+      }
+    },
+    {
+      "number": 32,
+      "ruabench_id": "L-CARBONATE-01",
+      "workflow": "carbonate_limewater",
+      "workflow_name": "Carbonate Limewater",
+      "split": "atomic",
+      "capability_axes": ["reactive_control"],
+      "skill_tags": ["turn"],
+      "public_params": {
+        "episode_timeout_s": 90.0,
+        "required_dwell_s": 4.0,
+        "max_env_steps": 18000
+      }
+    },
+    {
+      "number": 33,
+      "ruabench_id": "TRACK-PACK-01",
+      "workflow": "clear_and_pack_obstacles",
+      "workflow_name": "Clear and Pack Obstacles",
+      "split": "compositional",
+      "capability_axes": ["long_horizon_planning", "motion_prediction"],
+      "skill_tags": ["grasp", "extract", "fold", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 34,
+      "ruabench_id": "CUP-BOUNCE-01",
+      "workflow": "bank_hidden_ball",
+      "workflow_name": "Bank Hidden Ball",
+      "split": "compositional",
+      "capability_axes": ["motion_prediction", "long_horizon_planning"],
+      "skill_tags": ["grasp", "uncover", "intercept", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 35,
+      "ruabench_id": "C-ORDER-CARTON-LAPTOP",
+      "workflow": "pack_order",
+      "workflow_name": "Pack Order",
+      "split": "compositional",
+      "capability_axes": ["target_selection", "long_horizon_planning"],
+      "skill_tags": ["grasp", "intercept", "fold", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 36,
+      "ruabench_id": "C-BOWL-SETS",
+      "workflow": "nest_bowl_sets",
+      "workflow_name": "Nest Bowl Sets",
+      "split": "compositional",
+      "capability_axes": ["precise_execution", "long_horizon_planning"],
+      "skill_tags": ["grasp", "intercept", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 37,
+      "ruabench_id": "C-EXTRACT-TITRATE",
+      "workflow": "separate_and_assay_sample",
+      "workflow_name": "Separate and Assay Sample",
+      "split": "compositional",
+      "capability_axes": ["long_horizon_planning", "reactive_control"],
+      "skill_tags": ["grasp", "tip", "turn", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 38,
+      "ruabench_id": "C-PICKLE-IRON-OXYGEN",
+      "workflow": "process_iron_wire",
+      "workflow_name": "Process Iron Wire",
+      "split": "compositional",
+      "capability_axes": ["long_horizon_planning", "reactive_control"],
+      "skill_tags": ["grasp", "dip", "uncover", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 39,
+      "ruabench_id": "DRAWER-DISPATCH-01",
+      "workflow": "dispatch_parcels",
+      "workflow_name": "Dispatch Parcels",
+      "split": "compositional",
+      "capability_axes": ["target_selection", "motion_prediction"],
+      "skill_tags": ["grasp", "pull", "intercept", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 40,
+      "ruabench_id": "W-CUP-RESCUE-01",
+      "workflow": "rack_two_mugs",
+      "workflow_name": "Rack Two Mugs",
+      "split": "compositional",
+      "capability_axes": ["precise_execution"],
+      "skill_tags": ["grasp", "intercept", "hang"],
+      "public_params": {}
+    },
+    {
+      "number": 41,
+      "ruabench_id": "C-STEAK-SERVICE",
+      "workflow": "fetch_and_serve_steak",
+      "workflow_name": "Fetch and Serve Steak",
+      "split": "compositional",
+      "capability_axes": ["long_horizon_planning", "reactive_control"],
+      "skill_tags": ["grasp", "pull", "scoop", "place"],
+      "public_params": {}
+    },
+    {
+      "number": 42,
+      "ruabench_id": "C-PROP-TOOL-SORT-01",
+      "workflow": "prop_and_sort_tools",
+      "workflow_name": "Prop and Sort Tools",
+      "split": "compositional",
+      "capability_axes": ["long_horizon_planning", "precise_execution"],
+      "skill_tags": ["grasp", "prop", "extract", "place"],
+      "public_params": {}
+    }
+  ]
+}

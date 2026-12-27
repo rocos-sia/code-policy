@@ -46,6 +46,7 @@ class DynamicTrial:
     error_x_m: float | None
     error_y_m: float | None
     grasp_attempt_sim_time_s: float | None
+    peak_contact_force_n: float | None = None
 
 
 class _ConveyorPolicy:
@@ -56,6 +57,18 @@ class _ConveyorPolicy:
         self.dy = params.get("correction_y_m", 0.0)
         self.lead_s = params.get("lead_s", 0.0)
         self.probe = probe
+        self.privileged_drive = None
+
+    def _travel(self, stamp, horizon):
+        if self.privileged_drive is None:
+            return self.velocity * horizon
+        # Upper bound only. Integrate the known motor ramp up to saturation.
+        speed, accel = self.privileged_drive
+        if not accel:
+            return speed * horizon
+        cap = math.copysign(0.1, accel)
+        ramp = min(horizon, max(0, (cap - speed) / accel - stamp))
+        return (speed + accel * (stamp + ramp / 2)) * ramp + cap * (horizon - ramp)
 
     def reset(self, directive: BrainDirective) -> None:
         self.directive = directive
@@ -82,7 +95,7 @@ class _ConveyorPolicy:
             # The nominal jaws take 60 ms to reach a parcel. Only the extra
             # horizon is fitted, and the current velocity comes from the camera.
             horizon = close_at + 0.06 + self.lead_s - stamp
-            self.pick = (x + self.dx, y + self.dy + self.velocity * horizon, z)
+            self.pick = (x + self.dx, y + self.dy + self._travel(stamp, horizon), z)
         if not self.samples:
             return CerebellumStep(GuardEvent.NEED_BRAIN)
         x, y, z = self.pick
@@ -112,6 +125,11 @@ class _ConveyorPolicy:
         if t < 0.85:
             return command("LIFT", (x, y, 0.205), 0.0)
         if t < 2.25:
+            if self.velocity < 0:
+                # On a reversed belt the loaded hand starts farther from the
+                # bin. Split the transfer to stay on the same IK branch.
+                frac = min(1., (t - .80) / .85)
+                return command("PLACE", (x + frac * (bx - x), y + frac * (by - y), .205), 0.)
             return command("PLACE", (bx, by, 0.205), 0.0)
         if t < 3.15:
             return command("LOWER", (bx, by, bz + 0.052), 0.0)
@@ -122,7 +140,7 @@ class _ConveyorPolicy:
         return CerebellumStep(GuardEvent.DONE)
 
 
-def _rollout(fault, speed_m_s, seed, params, *, probe):
+def _rollout(fault, speed_m_s, seed, params, *, probe, monitor=False, privileged=False):
     rng = np.random.default_rng(seed)
     layout = LayoutSpec(
         target_x_m=float(rng.uniform(0.475, 0.485)),
@@ -138,7 +156,10 @@ def _rollout(fault, speed_m_s, seed, params, *, probe):
     )
     cap = PROBE_MAX_STEPS if probe else EVAL_MAX_STEPS
     policy = _ConveyorPolicy(params or {}, probe)
-    with closing(PickParcelEnv(TimingMode.ONLINE_REALTIME, layout=layout, budget_s=cap / _PHYSICS_HZ)) as env:
+    if privileged:
+        policy.privileged_drive = (speed_m_s, fault.belt_accel_m_s2)
+    with closing(PickParcelEnv(TimingMode.ONLINE_REALTIME, layout=layout, budget_s=cap / _PHYSICS_HZ,
+                               target_slot=seed % 2 if monitor else 0, measure_contacts=monitor)) as env:
         result = env.run(policy, decision_latency_s=0.0)
         steps = round(env.data.time / env.model.opt.timestep)
     err = result.intercept_error_vec_m
@@ -150,6 +171,7 @@ def _rollout(fault, speed_m_s, seed, params, *, probe):
         None if err is None else err[0],
         None if err is None else err[1],
         result.grasp_attempt_sim_time_s,
+        env.peak_contact_force_n if monitor else None,
     )
 
 
@@ -158,9 +180,10 @@ def dynamic_probe(fault: DynamicFault, speed_m_s: float, *, seed: int = 0, param
     return _rollout(fault, speed_m_s, seed, params, probe=True)
 
 
-def evaluate_dynamic(fault: DynamicFault, speed_m_s: float, *, seed: int = 0, params=None) -> DynamicTrial:
+def evaluate_dynamic(fault: DynamicFault, speed_m_s: float, *, seed: int = 0, params=None,
+                     monitor=False) -> DynamicTrial:
     """Run a transfer with frozen parameters and no probe feedback."""
-    return _rollout(fault, speed_m_s, seed, params, probe=False)
+    return _rollout(fault, speed_m_s, seed, params, probe=False, monitor=monitor)
 
 
 def calibrate_spatial_bias(probe: DynamicTrial, params=None) -> dict[str, float]:
