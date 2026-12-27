@@ -9,6 +9,7 @@ description = "Environment-Grounded Recursive Self-Improvement for Robotic Manip
 requires-python = ">=3.10"
 dependencies = [
     "numpy",
+    "matplotlib>=3.6",
     "PyYAML>=6",
     "scipy",
     "mujoco>=3.0",

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import math
 
@@ -49,6 +50,33 @@ class DynamicTrial:
     peak_contact_force_n: float | None = None
 
 
+_PROBE_AUDIT = ContextVar("probe_audit", default=None)
+
+
+@contextmanager
+def probe_audit(observer):
+    """Measure every calibration closure without changing the historical target slot."""
+    token = _PROBE_AUDIT.set(observer)
+    try:
+        yield
+    finally:
+        _PROBE_AUDIT.reset(token)
+
+
+def visual_travel(samples, horizon):
+    """Fit a signed quadratic trajectory relative to the last public camera frame."""
+    times, y = np.asarray(samples).T
+    t = times - times[-1]
+    # The shared public speed control is bounded in either direction.
+    _, velocity, half_accel = np.linalg.lstsq(
+        np.column_stack((np.ones_like(t), t, t*t)), y, rcond=None)[0]
+    velocity = float(np.clip(velocity, -.1, .1))
+    accel = float(2 * half_accel)
+    cap = math.copysign(.1, accel)
+    ramp = min(horizon, (cap - velocity) / accel) if accel else horizon
+    return (velocity + accel * ramp / 2) * ramp + cap * (horizon - ramp)
+
+
 class _ConveyorPolicy:
     """Use the same observation-only controller for probes and full transfers."""
 
@@ -57,10 +85,13 @@ class _ConveyorPolicy:
         self.dy = params.get("correction_y_m", 0.0)
         self.lead_s = params.get("lead_s", 0.0)
         self.probe = probe
+        self.curved = bool(params.get("track_curvature"))
         self.privileged_drive = None
 
     def _travel(self, stamp, horizon):
         if self.privileged_drive is None:
+            if self.curved and len(self.samples) >= 6:
+                return visual_travel(self.samples, horizon)
             return self.velocity * horizon
         # Upper bound only. Integrate the known motor ramp up to saturation.
         speed, accel = self.privileged_drive
@@ -84,7 +115,7 @@ class _ConveyorPolicy:
         t = obs.sim_time_s
         close_at = 0.70
         target = objects.get(self.directive.target_id)
-        if target is not None and t <= 0.40:
+        if target is not None and t <= (0.55 if self.curved else 0.40):
             x, y, z = target
             stamp = obs.captured_sim_time_s
             self.samples.append((stamp, y))
@@ -158,12 +189,14 @@ def _rollout(fault, speed_m_s, seed, params, *, probe, monitor=False, privileged
     policy = _ConveyorPolicy(params or {}, probe)
     if privileged:
         policy.privileged_drive = (speed_m_s, fault.belt_accel_m_s2)
+    audit = _PROBE_AUDIT.get() if probe else None
     with closing(PickParcelEnv(TimingMode.ONLINE_REALTIME, layout=layout, budget_s=cap / _PHYSICS_HZ,
-                               target_slot=seed % 2 if monitor else 0, measure_contacts=monitor)) as env:
+                               target_slot=seed % 2 if monitor else 0,
+                               measure_contacts=monitor or audit is not None)) as env:
         result = env.run(policy, decision_latency_s=0.0)
         steps = round(env.data.time / env.model.opt.timestep)
     err = result.intercept_error_vec_m
-    return DynamicTrial(
+    trial = DynamicTrial(
         result.success,
         result.score,
         steps,
@@ -173,6 +206,9 @@ def _rollout(fault, speed_m_s, seed, params, *, probe, monitor=False, privileged
         result.grasp_attempt_sim_time_s,
         env.peak_contact_force_n if monitor else None,
     )
+    if audit is not None:
+        audit(dict(success=err is not None, steps=steps, peak_force_n=env.peak_contact_force_n))
+    return trial
 
 
 def dynamic_probe(fault: DynamicFault, speed_m_s: float, *, seed: int = 0, params=None) -> DynamicTrial:

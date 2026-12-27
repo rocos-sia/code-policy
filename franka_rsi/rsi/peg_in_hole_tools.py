@@ -40,6 +40,17 @@ TEACHER = TeacherSpec("privileged_sim", True, "action_target")
 BRANCH_TEACHER = TeacherSpec("sim_branch_search", True, "recovery_branch")
 BLIND_KEYS = OBS_KEYS[:3]
 _TRAINING_AUDIT = ContextVar("training_audit", default=None)
+_BRANCH_AUDIT = ContextVar("branch_audit", default=None)
+
+
+@contextmanager
+def branch_audit(observer):
+    """Record the additional force on forked segments, excluding the common prefix."""
+    token = _BRANCH_AUDIT.set(observer)
+    try:
+        yield
+    finally:
+        _BRANCH_AUDIT.reset(token)
 
 
 @contextmanager
@@ -125,11 +136,18 @@ class SimBranchSearchTeacher:
         def score(action):
             branch = env.fork()
             self.branches += 1
+            observe = _BRANCH_AUDIT.get()
+            peak = 0.
+            start = self.steps
             for _ in range(self.horizon):
                 if branch.done:
                     break
                 branch.step(action)
                 self.steps += 1
+                if observe is not None:
+                    peak = max(peak, branch.last_peak_force_n)
+            if observe is not None:
+                observe(self.steps - start, peak)
             x, y, z = branch.privileged_state()["tip_relative_m"]
             return -z - math.hypot(x, y) - 0.00002 * branch.result().peak_force_n
 

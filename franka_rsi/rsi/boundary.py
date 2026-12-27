@@ -80,6 +80,11 @@ T0_IMMUTABLE_PATHS = (
     "franka_rsi/rsi/solvability.py",
     "franka_rsi/rsi/capability_kb.py",
     "franka_rsi/rsi/curriculum.py",
+    "franka_rsi/rsi/l5_evolution.py",
+    "franka_rsi/rsi/l5_tools.py",
+    "franka_rsi/rsi/l5_evaluation.py",
+    "franka_rsi/rsi/l5_contact.py",
+    "franka_rsi/rsi/l5_report.py",
     "config/",
     "third_party/",
     "skill_library/primitives/",
@@ -220,7 +225,7 @@ _IMPROVERS = {
 }
 _PRIVILEGED = re.compile(r"mujoco|mj[\W_]*data|ground[\W_]*truth|blind[\W_]*test|held[\W_]*out", re.I)
 _HELD_OUT_ID = re.compile(r"1g[\W_]*0*(?:3[3-9]|4[0-2])(?!\d)", re.I)
-_TASK_ID = re.compile(r"(?<![a-z0-9])t(?:ask)?[ _-]*0*[1-7]|case[ _-]*[0-9a-f]{16}", re.I)
+_TASK_ID = re.compile(r"external[\W_]*[0-9]+|auto-[0-9a-f]{20}|(?<![a-z0-9])t(?:ask)?[ _-]*0*[1-7]|case[ _-]*[0-9a-f]{16}", re.I)
 _PRIVATE_POLICY_FIELDS = re.compile(
     r"taskid|taskname|caseid|scenarioid|expectedtool|expectedaction|answerkey|oracle|privileged|"
     r"hiddenfault|faulttype|faultname|fixedbias|gripperdelay|missingforce|camerabiasxym|"

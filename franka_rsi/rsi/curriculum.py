@@ -27,10 +27,10 @@ from .vision_tasks import Case, DEMO, Session, forbidden_literals, summarize_tri
 class DeficitDrivenCurriculum:
     """Use the weakest measured axis and only sanitized history to propose a wave."""
 
-    def __init__(self, profile: CapabilityProfile, kb: FailureKnowledgeBase, *, seed=51001, trials=5):
+    def __init__(self, profile: CapabilityProfile, kb: FailureKnowledgeBase, *, seed=51001, trials=5, internal_only=False):
         self.profile, self.kb = profile, kb
         self.seed = seed
-        self.verifier = SolvabilityVerifier(kb, trials=trials)
+        self.verifier = SolvabilityVerifier(kb, trials=trials, internal_only=internal_only)
 
     def generate(self, *, batch_size: int = 5) -> dict:
         if type(batch_size) is not int or batch_size < 1:
@@ -59,7 +59,8 @@ class DeficitDrivenCurriculum:
             else:
                 rejected[report.rejection_reason] += 1
 
-        generator = AutoSceneGenerator(self.seed + previous, on_reject=screen)
+        generator = AutoSceneGenerator(self.seed + previous, on_reject=screen,
+                                       internal_only=self.verifier.internal_only)
         tiers = np.linspace(1, 5, batch_size).round().astype(int).tolist() if batch_size > 1 else [3]
         for tier in tiers:
             spec, = generator.generate((target,), tier, deficits=priorities)

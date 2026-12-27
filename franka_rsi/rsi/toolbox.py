@@ -36,6 +36,13 @@ _TOOLS = (
     "check_realizability",
     "evaluate_skill",
     "rollback",
+    "identify_body",
+    "reuse_contact",
+    "reuse_motion",
+    "fit_visual_motion",
+    "track_curvature",
+    "enable_wrench",
+    "fit_compliant_search",
 )
 
 

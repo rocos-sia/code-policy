@@ -187,7 +187,7 @@ def _signature(kind, spec, details):
 def _clusters(events):
     groups = {}
     for event in events:
-        if event["is_external_blind"] or event["kind"] == "screening":
+        if event["is_external_blind"] or event["kind"] in ("screening", "tool_call", "rejected_candidate"):
             continue
         key = event["fingerprint"]
         if key not in groups:
@@ -207,7 +207,9 @@ def _event(kind, spec, details):
         # Even the result of a failed handoff carries private fixture data and a seed.
         private = {k: private[k] for k in _BLIND_REFERENCE}
         trial = details.get("trial")
-        allowed = ("policy", "trial_index", "tool", "tool_name", "reason", "error_type", "steps")
+        allowed = ("policy", "trial_index", "tool", "tool_name", "reason", "error_type", "steps",
+                   "accepted", "failed", "safe_sr", "overload_rate", "teacher_steps", "training_steps",
+                   "validation_steps")
         details = {k: details[k] for k in allowed if k in details}
         if trial is not None:
             details["trial"] = {k: trial[k] for k in _BLIND_MEASURES if k in trial}

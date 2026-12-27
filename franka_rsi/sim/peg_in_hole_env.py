@@ -350,7 +350,8 @@ class PegInHoleEnv:
         radius = np.linalg.norm((self._tip - self._hole)[:2])
         if d.warning.number.any() or not math.isfinite(force + applied_force + depth):
             raise FloatingPointError("MuJoCo warning or non-finite physical state")
-        self.peak_force_n = max(force, applied_force, self.peak_force_n)
+        self.last_peak_force_n = max(force, applied_force)
+        self.peak_force_n = max(self.last_peak_force_n, self.peak_force_n)
         self.max_depth_m = max(depth, self.max_depth_m)
         self._contacts += int(self._pin_id in d.contact.geom)
         # Count repeated rim strikes as well as sustained static contact.

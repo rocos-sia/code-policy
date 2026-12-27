@@ -40,10 +40,19 @@ def _stages(spec: UnifiedTaskSpec):
         ), _INSERT_RADII
 
 
-def overlaps_blind(spec: UnifiedTaskSpec) -> bool:
+def internal_scene(spec: UnifiedTaskSpec) -> bool:
+    """Only content-addressed generator output can enter the sealed training split."""
+    if spec.is_external_blind or spec.source != "auto_generated" or "seed" not in spec.params:
+        return False
+    identity = json.dumps((spec.domain_family, spec.capability_axes, spec.difficulty_tier,
+                           spec.to_dict()["params"], spec.safe_peak_force_n), sort_keys=True)
+    return spec.task_id == "auto-" + sha256(identity.encode()).hexdigest()[:20]
+
+
+def overlaps_blind(spec: UnifiedTaskSpec, *, reference=None) -> bool:
     """Check both stages independently, including standalone vs composed scenes."""
     candidate = {stage: values for stage, values, _ in _stages(spec)}
-    for blind in external_blind_benchmark_specs():
+    for blind in external_blind_benchmark_specs() if reference is None else reference:
         for stage, values, radii in _stages(blind):
             if stage in candidate and all(
                 abs(x - y) <= radius + 1e-12
@@ -83,11 +92,13 @@ class AutoSceneGenerator:
     def __init__(
         self, seed: int = 0,
         on_reject: Callable[[UnifiedTaskSpec, str], None] | None = None,
+        *, internal_only: bool = False,
     ):
         if type(seed) is not int or seed < 0:
             raise ValueError("Expected a nonnegative integer seed")
         self._rng = Random(seed)
         self.on_reject = on_reject
+        self.internal_only = internal_only
         self.rejected: list[tuple[UnifiedTaskSpec, str]] = []
 
     @staticmethod
@@ -114,7 +125,8 @@ class AutoSceneGenerator:
         for _ in range(count):
             for _attempt in range(64):
                 spec = self._sample(axes, difficulty_tier, family, priority)
-                if not self.overlaps_blind(spec):
+                allowed = internal_scene(spec) if self.internal_only else not self.overlaps_blind(spec)
+                if allowed:
                     accepted.append(spec)
                     break
                 self.rejected.append((spec, "blind_overlap"))

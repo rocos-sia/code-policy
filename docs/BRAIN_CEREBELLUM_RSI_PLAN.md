@@ -553,6 +553,9 @@ $$
 | `franka_rsi/rsi/task_registry.py`、`franka_rsi/rsi/ruabench_bridge.py`、`franka_rsi/rsi/ruabench_snapshot.json` | L5 冻结任务、物理执行器、Panda 目录及离线快照 |
 | `franka_rsi/rsi/l5_policies.json`、`franka_rsi/rsi/scene_generator.py`、`franka_rsi/rsi/solvability.py` | 已晋升策略快照、场景隔离和双重物理准入 |
 | `franka_rsi/rsi/capability_kb.py`、`franka_rsi/rsi/curriculum.py` | 能力测量、失败归档、盲测与课程调度 |
+| `franka_rsi/rsi/l5_evolution.py`、`franka_rsi/rsi/l5_evaluation.py` | 内部训练与保留验证隔离、候选晋升、单次冻结盲测与物理计费 |
+| `franka_rsi/rsi/l5_tools.py`、`franka_rsi/rsi/l5_contact.py` | 公开传感器校准、接触控制与工具调用审计 |
+| `franka_rsi/rsi/l5_report.py` | 整任务配对重采样、置信区间和审计报告 |
 | `franka_rsi/rsi/exp1_discovery.py`、`franka_rsi/rsi/exp1_policy.py`、`franka_rsi/rsi/exp1_codex.py`、`franka_rsi/rsi/exp1_report.py` | 实验 1 的主机计费、分组反馈边界、隔离提案、冻结调度和统计口径 |
 | `franka_rsi/__init__.py`、`franka_rsi/core/__init__.py`、`franka_rsi/adapters/__init__.py`、`franka_rsi/sim/__init__.py`、`franka_rsi/cerebellum/__init__.py`、`franka_rsi/agent/__init__.py`、`franka_rsi/evolution/__init__.py`、`franka_rsi/rsi/__init__.py` | 冻结上述包的导入入口 |
 

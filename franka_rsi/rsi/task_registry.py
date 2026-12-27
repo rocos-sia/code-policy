@@ -228,7 +228,8 @@ class MuJoCoTaskEnv:
         if self.spec.domain_family == "assembly":
             scene = DynamicPickAndInsert(seed, self.speed, self.fault, fixture)
             trial = asdict(scene.rollout(motion=skill.motion, body=skill.body,
-                                         contact_skill=skill.contact, teacher=teacher))
+                                         contact_skill=skill.contact, teacher=teacher,
+                                         track_curvature=skill.conveyor.params.get("track_curvature", False)))
             trial["insert_peak_force_n"] = trial["peak_force_n"]
             trial["peak_force_n"] = max(trial["pick_peak_force_n"], trial["peak_force_n"] or 0)
             return trial

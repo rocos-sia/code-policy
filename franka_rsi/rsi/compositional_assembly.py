@@ -117,7 +117,7 @@ class DynamicPickAndInsert:
 
     def rollout(
         self, *, motion: bool = False, body: RobotBodyModel | None = None,
-        contact_skill: ContactSkill | None = None, teacher=None, monitor=False,
+        contact_skill: ContactSkill | None = None, teacher=None, monitor=False, track_curvature=False,
     ) -> AssemblyResult:
         """Run one independent trial, with static grasp + geometric descent by default."""
         body = body if body is not None else RobotBodyModel()
@@ -131,6 +131,7 @@ class DynamicPickAndInsert:
             belt_accel_m_s2=self.fault.belt_accel_m_s2,
         )
         policy = _LiftPolicy(motion, body)
+        policy.curved = track_curvature
         monitor = monitor or self.fixture is not None
         if teacher is not None:
             policy.privileged_drive = (self.speed_m_s, self.fault.belt_accel_m_s2)

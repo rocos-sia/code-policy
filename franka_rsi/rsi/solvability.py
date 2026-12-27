@@ -10,7 +10,7 @@ import mujoco
 from franka_rsi.sim.mujoco_env import measure_sim_steps
 
 from .capability_kb import FailureKnowledgeBase
-from .scene_generator import overlaps_blind
+from .scene_generator import internal_scene, overlaps_blind
 from .task_registry import MuJoCoTaskEnv, UnifiedTaskSpec
 
 
@@ -27,11 +27,12 @@ class SolvabilityReport:
 class SolvabilityVerifier:
     """Only the host may run the privileged arm. A blocked scene has no scores."""
 
-    def __init__(self, kb: FailureKnowledgeBase, *, trials: int = 5):
+    def __init__(self, kb: FailureKnowledgeBase, *, trials: int = 5, internal_only: bool = False):
         if type(trials) is not int or trials < 1:
             raise ValueError("Expected a positive trial count")
         self.kb = kb
         self.trials = trials
+        self.internal_only = internal_only
 
     def verify(self, spec: UnifiedTaskSpec) -> SolvabilityReport:
         baseline, oracle = [], []
@@ -39,7 +40,7 @@ class SolvabilityVerifier:
         reason = None
         with measure_sim_steps() as ticks:
             try:
-                if spec.is_external_blind or overlaps_blind(spec):
+                if spec.is_external_blind or (not internal_scene(spec) if self.internal_only else overlaps_blind(spec)):
                     reason = "blind_overlap"
                 else:
                     env = MuJoCoTaskEnv(spec)

@@ -522,3 +522,13 @@ PYTHONNOUSERSITE=1 pytest -v tests/
 - **[pin_ik](https://github.com/thinkexist1989/pin_ik)**：基于 Pinocchio 与 NLopt 的 C++17 实时机械臂逆运动学引擎。
 - **[MuJoCo](https://github.com/google-deepmind/mujoco)** & **[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie)**：物理仿真引擎与标准 Franka Emika Panda MJCF 模型。
 - **[Intel RealSense SDK (`pyrealsense2`)](https://github.com/IntelRealSense/librealsense)**：D435 / D435i USB 实时 RGB-D 采集与深度对齐。
+
+### L5 Iteration 2 · 内部三波进化与一次性外部盲测
+
+```bash
+PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  /home/rocos/miniconda3/envs/franka-gpt/bin/python -B -m franka_rsi.main \
+  l5-evolve --backend mock --output-dir logs/l5-open-ended/mock-u5
+```
+
+从冻结 U2 出发，每波在累积内部任务和独立保留任务上晋升或沿用原策略。封存全部代际后，再运行 12 × 3 配对评估。详见[协议、实跑参数与失败归档](docs/L5_OPEN_ENDED.md)。

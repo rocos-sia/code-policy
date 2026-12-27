@@ -102,6 +102,17 @@ def build_parser() -> argparse.ArgumentParser:
     course = sub.add_parser("l5-curriculum-check", help="Audit frozen Panda policies and screen a MuJoCo course")
     course.add_argument("--output-dir", type=Path, default=Path("logs/l5-curriculum/check"))
 
+    evolve = sub.add_parser("l5-evolve", help="Evolve frozen U2 on internal curricula before one blind audit")
+    evolve.add_argument("--backend", choices=("mock", "codex"), default="mock")
+    evolve.add_argument("--model", default="gpt-6.3-astra")
+    evolve.add_argument("--reasoning-effort", default="high")
+    evolve.add_argument("--fast", action="store_true")
+    evolve.add_argument("--waves", type=int, default=3)
+    evolve.add_argument("--max-attempts", type=int, default=3)
+    evolve.add_argument("--budget-steps", type=int, default=30_000)
+    evolve.add_argument("--max-calls", type=int, default=3)
+    evolve.add_argument("--output-dir", type=Path, default=Path("logs/l5-open-ended"))
+
     p_web = sub.add_parser("web", help="Launch Franka-GPT Visual Web Studio (live camera + thinking stream + NL console)")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
@@ -115,6 +126,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.cmd == "l5-evolve":
+        from franka_rsi.rsi.l5_evolution import OpenEndedEvolutionRunner
+
+        runner = OpenEndedEvolutionRunner(**{k: v for k, v in vars(args).items() if k != "cmd"})
+        report = runner.run()
+        print(json.dumps(dict(report=str(runner.output / "report.json"),
+                              promoted=[w["promoted"] for w in report["waves"]],
+                              gains=report["recursive_gains"], failures=report["failure_counts"])))
+        return 0
 
     if args.cmd == "l5-curriculum-check":
         from franka_rsi.rsi.curriculum import run_curriculum_check

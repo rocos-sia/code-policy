@@ -125,7 +125,8 @@ def evaluate(case, skill, *, audit, monitor=False):
                 trial["peak_force_n"] = trial.pop("peak_contact_force_n")
     elif case.family == "assembly":
         trials = [asdict(DynamicPickAndInsert(seed=seed+i+1, speed_m_s=v, fault=case.fault).rollout(
-            motion=skill.motion, body=skill.body, contact_skill=skill.contact, monitor=monitor))
+            motion=skill.motion, body=skill.body, contact_skill=skill.contact, monitor=monitor,
+            track_curvature=skill.conveyor.params.get("track_curvature", False)))
             for i, v in enumerate(case.speeds(audit))]
         if monitor:
             for trial in trials:
