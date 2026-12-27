@@ -106,10 +106,12 @@ class SimBranchSearchTeacher:
     def __init__(self, horizon=6):
         self.horizon = horizon
         self.steps = 0
+        self.branches = 0
 
     def __call__(self, env, actions):
         def score(action):
             branch = env.fork()
+            self.branches += 1
             for _ in range(self.horizon):
                 if branch.done:
                     break
@@ -243,12 +245,13 @@ class Trial:
     action_std: float
 
 
-def _rollout(spec, policy, *, teacher_mode=None, samples=None, blind=False):
+def _rollout(spec, policy, *, teacher_mode=None, samples=None, blind=False, teacher_factory=None,
+             labeler=None):
     """Only demonstrations, assisted diagnostics and DAgger may instantiate a teacher."""
     if teacher_mode not in (None, "demonstrate", "assist", "dagger"):
         raise ValueError("Unknown teacher mode")
     env = PegInHoleEnv(spec, allow_privileged=teacher_mode is not None)
-    teacher = PrivilegedTeacher() if teacher_mode else None
+    teacher = (teacher_factory or PrivilegedTeacher)() if teacher_mode else None
     obs = env.student_obs()
     interventions = stalled = recovery = 0
     actions = []
@@ -260,7 +263,10 @@ def _rollout(spec, policy, *, teacher_mode=None, samples=None, blind=False):
         if teacher is not None:
             expert = teacher(env, obs)
             if samples is not None:
-                samples.append((student_features(inputs, blind=blind), (expert - base) * 1000))
+                if labeler is None:
+                    samples.append((student_features(inputs, blind=blind), (expert - base) * 1000))
+                else:
+                    labeler(samples, env, inputs, expert)
             # Count *executed* expert actions, separately from labeling student states.
             if obs["rz"] < -0.001:
                 stalled = 0
@@ -307,18 +313,23 @@ def train_residual_bc(specs, *, blind=False):
     return model, samples, _stats(trials)
 
 
-def train_residual_dagger(parent, demos, specs, *, rounds=3):
+def train_residual_dagger(parent, demos, specs, *, rounds=3, blind=False,
+                          policy_factory=ResidualPolicy, labeler=None):
     model = copy.deepcopy(parent)
     samples = list(demos)
     logs = []
     for i in range(rounds):
-        trials = [_rollout(s, ResidualPolicy(model), teacher_mode="dagger", samples=samples) for s in specs]
+        trials = [
+            _rollout(s, policy_factory(model, blind=blind), teacher_mode="dagger",
+                     samples=samples, blind=blind, labeler=labeler)
+            for s in specs
+        ]
         model.fit(*zip(*samples), epochs=25, seed=i + 1)
         logs.append(dict(round=i + 1, dataset_size=len(samples), **_stats(trials)))
     return model, logs
 
 
-def train_residual_rl(parent, specs, *, rounds=2, seed=31):
+def train_residual_rl(parent, specs, *, rounds=2, seed=31, blind=False, policy_factory=ResidualPolicy):
     """Mirrored parameter search on the output layer, with paired training layouts."""
     rng = np.random.default_rng(seed)
     model = copy.deepcopy(parent)
@@ -334,7 +345,10 @@ def train_residual_rl(parent, specs, *, rounds=2, seed=31):
             for sign in (1, -1):
                 candidate = copy.deepcopy(model)
                 candidate.w2 += sign * 0.025 * direction
-                batch = [_rollout(specs[j], ResidualPolicy(candidate)) for j in indices]
+                batch = [
+                    _rollout(specs[j], policy_factory(candidate, blind=blind), blind=blind)
+                    for j in indices
+                ]
                 trials.extend(batch)
                 pair.append(_stats(batch)["mean_reward"])
             returns.append(pair)

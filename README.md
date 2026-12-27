@@ -379,6 +379,16 @@ PYTHONNOUSERSITE=1 /home/rocos/miniconda3/envs/franka-gpt/bin/python -m franka_r
 - `report.md` 汇总两套成功率与训练成本，`report.json` 保存布局、逐回合结果和工具配置。`improvement_history.json` 可以用 `ImprovementHistory.from_json` 读取。按父技能计算的独立成功率增益除以训练、盲测和辅助诊断的总交互步数，再乘以 1000，即每千步收益。
 - 用 `ResidualMLP.load(path)` 加载输出目录中的 `.npz`。策略只接收估计孔坐标系中的学生观测。18 N 是减载触发值，瞬时峰值可能更高。仿真报告不能作为真机部署许可。
 
+### 实验 3 与实验 4 · 自主选择学习工具和冻结改进器对照
+
+```bash
+PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  /home/rocos/miniconda3/envs/franka-gpt/bin/python -m franka_rsi.main exp34-meta-rsi \
+  --backend mock --budget-steps 30000 --max-calls 3 --output-dir logs/exp34-meta-rsi/mock-baseline
+```
+
+默认运行实验 4。宿主从五类训练故障的历史生成候选改进器，在训练集通过回归门后，用三个留出任务比较同预算下的独立成功率增量。加入 `--experiment 3` 可单独运行自主决策。两种后端均使用真实 MuJoCo，`--backend codex` 会消耗模型额度。详见[复现步骤、预算与报告说明](docs/EXP34_META_RSI.md)。
+
 ---
 
 ## 9. 统一坐标系、安全边界与技能编写规范

@@ -546,6 +546,8 @@ $$
 | `franka_rsi/evolution/version_manager.py`、`skill_library/primitives/`、`skill_library/skill_registry.db` | `SkillRegistry` 和原始技能/数据库受保护。v2 候选不能注册、覆盖或迁移原库 |
 | `franka_rsi/rsi/contracts.py`、`franka_rsi/rsi/boundary.py` | 基础消息合约、`BudgetLedger.debit` 与余额校验、`BoundaryEnforcer` 盲测锁、程序筛查、写路径和完整性校验本身 |
 | `franka_rsi/rsi/toolbox.py` | 技能、教师和学习工具合约，学习决策、可实现性检查、评测与按父技能计算的单位预算收益 |
+| `franka_rsi/rsi/hidden_fault_suite.py`、`franka_rsi/rsi/dynamic_tools.py`、`franka_rsi/rsi/contact_tools.py` | 实验 3 与实验 4 的隐藏场景划分、物理探针、训练及独立评测 |
+| `franka_rsi/rsi/tool_executor.py`、`franka_rsi/rsi/improver_sandbox.py`、`franka_rsi/rsi/meta_rsi.py` | 宿主计费、匿名状态、改进器隔离、元回归门控和冻结盲测 |
 | `franka_rsi/rsi/exp1_discovery.py`、`franka_rsi/rsi/exp1_policy.py`、`franka_rsi/rsi/exp1_codex.py`、`franka_rsi/rsi/exp1_report.py` | 实验 1 的主机计费、分组反馈边界、隔离提案、冻结调度和统计口径 |
 | `franka_rsi/__init__.py`、`franka_rsi/core/__init__.py`、`franka_rsi/adapters/__init__.py`、`franka_rsi/sim/__init__.py`、`franka_rsi/cerebellum/__init__.py`、`franka_rsi/agent/__init__.py`、`franka_rsi/evolution/__init__.py`、`franka_rsi/rsi/__init__.py` | 冻结上述包的导入入口 |
 

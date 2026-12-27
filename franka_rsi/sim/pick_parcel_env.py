@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 import math
 from numbers import Real
@@ -46,7 +47,7 @@ def _finite(value) -> bool:
 
 @dataclass(frozen=True)
 class LayoutSpec:
-    """Initial conditions and startup delay fixed by the experiment host."""
+    """Initial conditions, sensor offsets and actuator dynamics fixed by the host."""
 
     layout_id: str = "default"
     target_x_m: float = BELT_X
@@ -55,20 +56,27 @@ class LayoutSpec:
     basket_xy_m: tuple[float, float] = tuple(BASKET[:2].tolist())
     belt_speed_m_s: float = 0.022
     brain_latency_s: float = 2.0
+    camera_bias_xy_m: tuple[float, float] = (0.0, 0.0)
+    extra_gripper_delay_s: float = 0.0
+    belt_accel_m_s2: float = 0.0
 
     def __post_init__(self):
         if not isinstance(self.layout_id, str) or not self.layout_id.strip():
             raise ValueError("Invalid layout ID")
         if not isinstance(self.basket_xy_m, (tuple, list)) or len(self.basket_xy_m) != 2:
             raise ValueError("Expected two basket coordinates")
+        if not isinstance(self.camera_bias_xy_m, (tuple, list)) or len(self.camera_bias_xy_m) != 2:
+            raise ValueError("Expected two camera offsets")
         object.__setattr__(self, "basket_xy_m", tuple(self.basket_xy_m))
+        object.__setattr__(self, "camera_bias_xy_m", tuple(self.camera_bias_xy_m))
         x, y = self.basket_xy_m
         positions = (self.target_x_m, self.target_y_m, self.distractor_y_m, x, y)
-        if not all(map(_finite, (*positions, self.belt_speed_m_s, self.brain_latency_s))):
-            raise ValueError("Expected finite layout coordinates, speed and latency")
+        dynamics = (self.belt_speed_m_s, self.brain_latency_s, self.extra_gripper_delay_s, self.belt_accel_m_s2)
+        if not all(map(_finite, (*positions, *self.camera_bias_xy_m, *dynamics))):
+            raise ValueError("Expected finite layout coordinates, offsets, speed, acceleration and delays")
         outer = INNER + 0.01
         if not (
-            0 < self.belt_speed_m_s <= 0.1
+            0 <= self.belt_speed_m_s <= 0.1
             and -0.2 <= self.target_y_m <= 0.10
             and abs(self.target_x_m - BELT_X) + BOX_HALF[0] <= BELT_HALF[0]
             and abs(self.distractor_y_m) + BOX_HALF[1] <= BELT_HALF[1]
@@ -77,6 +85,7 @@ class LayoutSpec:
             and 0.10 + outer <= x <= BELT_X - BELT_HALF[0] - outer
             and abs(y) + outer <= 1.0
             and self.brain_latency_s >= 0
+            and 0 <= self.extra_gripper_delay_s <= 160
         ):
             raise ValueError("Invalid belt, layout or latency")
 
@@ -189,6 +198,9 @@ class PickParcelEnv(MuJoCoEnv):
         basket_xy_m: tuple[float, float] = LayoutSpec.basket_xy_m,
         belt_speed_m_s: float = LayoutSpec.belt_speed_m_s,
         brain_latency_s: float = LayoutSpec.brain_latency_s,
+        camera_bias_xy_m: tuple[float, float] = LayoutSpec.camera_bias_xy_m,
+        extra_gripper_delay_s: float = LayoutSpec.extra_gripper_delay_s,
+        belt_accel_m_s2: float = LayoutSpec.belt_accel_m_s2,
         virtual: bool = True,
         budget_s: float = 12.0,
     ):
@@ -196,7 +208,8 @@ class PickParcelEnv(MuJoCoEnv):
         if not _finite(budget_s) or not 0 < budget_s <= 160:
             raise ValueError("Invalid simulation budget")
         params = LayoutSpec(
-            layout_id, target_x_m, target_y_m, distractor_y_m, basket_xy_m, belt_speed_m_s, brain_latency_s
+            layout_id, target_x_m, target_y_m, distractor_y_m, basket_xy_m, belt_speed_m_s, brain_latency_s,
+            camera_bias_xy_m, extra_gripper_delay_s, belt_accel_m_s2,
         )
         if layout is not None and not isinstance(layout, LayoutSpec):
             raise ValueError("Expected a LayoutSpec")
@@ -271,6 +284,11 @@ class PickParcelEnv(MuJoCoEnv):
         self._grip_force_n = 8
         self._rest_steps = self._stable_steps = 0
         self._closing = False
+        # Use the same nanosecond resolution as SimulationClock. Round a partial tick up.
+        delay_ns = round(self.layout.extra_gripper_delay_s * 1e9)
+        step_ns = round(self.model.opt.timestep * 1e9)
+        self._grip_delay_steps = (delay_ns + step_ns - 1) // step_ns
+        self._grip_queue: deque[tuple[int, float]] = deque()
         self.result = EpisodeResult(self.mode.value, self.budget_s / (self.mode.realtime_factor or 1))
         self.clock = SimulationClock(self.mode, virtual=self.virtual)
 
@@ -296,7 +314,8 @@ class PickParcelEnv(MuJoCoEnv):
             near = float(depth[hits].min())
             strip = hits & (depth < near + 0.0005)
             y = float(np.mean(self._rays[strip, 1]) * near)
-            center = (float(origin[0] - near - BOX_HALF[0]), y, float(BELT_Z + BOX_HALF[2]))
+            dx, dy = self.layout.camera_bias_xy_m
+            center = (float(origin[0] - near - BOX_HALF[0] + dx), float(y + dy), float(BELT_Z + BOX_HALF[2]))
             objects.append(ObservedObject(name, center))
         return tuple(objects)
 
@@ -360,11 +379,12 @@ class PickParcelEnv(MuJoCoEnv):
         self._rest_steps = self._rest_steps + 1 if settled else 0
         r.released_stable = self._rest_steps >= 20
         v1 = self.data.joint("parcel_1").qvel
+        belt_speed = self.data.joint("drive").qvel[0] if self.layout.belt_accel_m_s2 else self.belt_speed_m_s
         stable = (
             settled
             and r.distractor_on_belt
             and np.linalg.norm(v1[3:]) < 0.1
-            and np.linalg.norm(v1[:3] - [0, self.belt_speed_m_s, 0]) < 0.005
+            and np.linalg.norm(v1[:3] - [0, belt_speed, 0]) < 0.005
         )
         self._stable_steps = self._stable_steps + 1 if stable else 0
         r.score = 60 if r.in_basket else 35
@@ -380,6 +400,23 @@ class PickParcelEnv(MuJoCoEnv):
                 r.milestones_wall_s[level] = t
                 r.at_score += (level - best) * (1 - t / r.wall_budget_s)
                 best = level
+
+    def _physics_step(self):
+        if self.estop_latched:
+            return
+        if self.layout.belt_accel_m_s2:
+            speed = self.belt_speed_m_s + self.layout.belt_accel_m_s2 * self.data.time
+            self.data.actuator("motor").ctrl[0] = min(0.1, max(0.0, speed))
+        if self._grip_queue:
+            # Delay both opening and closing in physics ticks, including time spent
+            # waiting for a decision. The squeeze and the referee follow the actuator.
+            tick = round(self.data.time / self.model.opt.timestep)
+            while self._grip_queue and self._grip_queue[0][0] <= tick:
+                _, width = self._grip_queue.popleft()
+                self._closing = width < 2 * BOX_HALF[0]
+                self._grip_cmd_width = width
+                self.data.ctrl[self.grip_act_id] = self._width_to_ctrl(width)
+        super()._physics_step()
 
     def physics_step(self):
         self._physics_step()
@@ -408,9 +445,8 @@ class PickParcelEnv(MuJoCoEnv):
                 self._reject("unsafe intermediate command")
             if self.result.first_action_sim_time_s is None:
                 self.result.first_action_sim_time_s = self.clock.sim_time_s
-            self._closing = row[-1] < 2 * BOX_HALF[0]
-            self._grip_cmd_width = row[-1]
-            self.data.ctrl[self.grip_act_id] = self._width_to_ctrl(row[-1])
+            tick = round(self.data.time / self.model.opt.timestep)
+            self._grip_queue.append((tick + self._grip_delay_steps, row[-1]))
             i = 0
 
             def interpolate():

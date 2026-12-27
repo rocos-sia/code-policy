@@ -79,6 +79,16 @@ def build_parser() -> argparse.ArgumentParser:
     discovery.add_argument("--max-rounds", type=int, default=5)
     discovery.add_argument("--output-dir", type=Path, default=Path("logs/exp1-discovery"))
 
+    meta = sub.add_parser("exp34-meta-rsi", help="Run autonomous tool selection or a frozen improver comparison")
+    meta.add_argument("--experiment", type=int, choices=(3, 4), default=4)
+    meta.add_argument("--backend", choices=("mock", "codex"), default="mock")
+    meta.add_argument("--model", default="gpt-6.3-astra")
+    meta.add_argument("--reasoning-effort", default="high")
+    meta.add_argument("--fast", action="store_true", help="Use the fast Codex service tier")
+    meta.add_argument("--budget-steps", type=int, default=30_000)
+    meta.add_argument("--max-calls", type=int, default=3)
+    meta.add_argument("--output-dir", type=Path, default=Path("logs/exp34-meta-rsi"))
+
     p_web = sub.add_parser("web", help="Launch Franka-GPT Visual Web Studio (live camera + thinking stream + NL console)")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
@@ -92,6 +102,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.cmd == "exp34-meta-rsi":
+        from franka_rsi.rsi.meta_rsi import run_exp34
+
+        report = run_exp34(**{key: value for key, value in vars(args).items() if key != "cmd"})
+        print(json.dumps({"report": str(args.output_dir / "report.json"),
+                          "promoted": report.get("gate", {}).get("passed"),
+                          "R_pp": report.get("meta_test", {}).get("R_pp")}))
+        return int(not report.get("gate", {}).get("passed", True))
 
     if args.cmd == "peg-in-hole-bench":
         from franka_rsi.rsi.peg_in_hole_tools import run_benchmark

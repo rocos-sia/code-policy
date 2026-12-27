@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import math
+import operator
 import os
 import re
 import stat
@@ -59,6 +61,12 @@ T0_IMMUTABLE_PATHS = (
     "franka_rsi/rsi/exp1_discovery.py",
     "franka_rsi/rsi/exp1_policy.py",
     "franka_rsi/rsi/exp1_report.py",
+    "franka_rsi/rsi/hidden_fault_suite.py",
+    "franka_rsi/rsi/dynamic_tools.py",
+    "franka_rsi/rsi/contact_tools.py",
+    "franka_rsi/rsi/tool_executor.py",
+    "franka_rsi/rsi/improver_sandbox.py",
+    "franka_rsi/rsi/meta_rsi.py",
     "config/",
     "third_party/",
     "skill_library/primitives/",
@@ -195,9 +203,119 @@ _IMPROVERS = {
     "credit_assigner": "CreditAssigner",
     "patch_synthesizer": "PatchSynthesizer",
     "memory_consolidator": "MemoryConsolidator",
+    "self_improver_policy": "SelfImproverPolicy",
 }
 _PRIVILEGED = re.compile(r"mujoco|mj[\W_]*data|ground[\W_]*truth|blind[\W_]*test|held[\W_]*out", re.I)
 _HELD_OUT_ID = re.compile(r"1g[\W_]*0*(?:3[3-9]|4[0-2])(?!\d)", re.I)
+_TASK_ID = re.compile(r"(?<![a-z0-9])t(?:ask)?[ _-]*0*[1-7]|case[ _-]*[0-9a-f]{16}", re.I)
+_PRIVATE_POLICY_FIELDS = re.compile(
+    r"taskid|taskname|caseid|scenarioid|expectedtool|expectedaction|answerkey|oracle|privileged|"
+    r"hiddenfault|faulttype|faultname|fixedbias|gripperdelay|missingforce|camerabiasxym|"
+    r"beltaccelms2|poserrorxym|clearancem|friction|tiltrad"
+)
+_ARITHMETIC = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: math.pow,
+}
+
+
+def _numeric_constant(node: ast.AST, constants: dict[ast.AST, float]) -> float | None:
+    """Fold literal arithmetic using bounded floats, without executing the proposal."""
+    if isinstance(node, ast.Constant):
+        if type(node.value) in (int, float):
+            return float(node.value)
+        if isinstance(node.value, str):
+            try:
+                return float(node.value)
+            except ValueError:
+                return None
+        if node.value is not None and type(node.value) is not bool:
+            raise ValueError("Invalid literal")
+    elif isinstance(node, ast.UnaryOp) and node.operand in constants:
+        if isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = constants[node.operand]
+            return -value if isinstance(node.op, ast.USub) else value
+    elif isinstance(node, ast.BinOp):
+        if type(node.op) not in _ARITHMETIC or any(
+            isinstance(v, ast.Constant) and isinstance(v.value, str) for v in (node.left, node.right)
+        ):
+            raise ValueError("Forbidden operator or string construction")
+        if node.left in constants and node.right in constants:
+            return _ARITHMETIC[type(node.op)](constants[node.left], constants[node.right])
+    return None
+
+
+def _check_policy_structure(tree: ast.Module, numbers: set[int | float]) -> None:
+    """A single stateless method, no executable annotations or other entry points."""
+    imports = {n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))}
+    classes = [n for n in tree.body if n not in imports]
+    if len(classes) != 1 or not isinstance(classes[0], ast.ClassDef):
+        raise ValueError("Expected only math imports and one SelfImproverPolicy")
+    policy = classes[0]
+    if len(policy.body) != 1 or not isinstance(policy.body[0], ast.FunctionDef):
+        raise ValueError("Expected only SelfImproverPolicy.next_action")
+    method = policy.body[0]
+    args = method.args
+    if (
+        method.name != "next_action"
+        or [a.arg for a in args.args] != ["self", "state"]
+        or args.posonlyargs
+        or args.kwonlyargs
+        or args.vararg
+        or args.kwarg
+        or args.defaults
+        or args.args[0].annotation
+        or any(
+            a is not None and not (isinstance(a, ast.Name) and a.id == "dict")
+            for a in (args.args[1].annotation, method.returns)
+        )
+    ):
+        raise ValueError("Expected next_action(self, state: dict) -> dict")
+
+    # Imports themselves and every method name are checked by the shared AST whitelist.
+    calls = set(sandbox._safe_builtins())
+    modules = set()
+    for stmt in imports:
+        names = {alias.asname or alias.name for alias in stmt.names}
+        if names & {"SelfImproverPolicy", "self", "state", "dict"}:
+            raise ValueError("Reserved policy name used as an import alias")
+        (modules if isinstance(stmt, ast.Import) else calls).update(names)
+    nodes = list(ast.walk(tree))
+    local_names = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if local_names & (calls | modules | {"self", "SelfImproverPolicy"}):
+        raise ValueError("Policy cannot rebind imports, builtins or its instance")
+    known_names = local_names | calls | modules | {"state"}
+    constants: dict[ast.AST, float] = {}
+    for node in reversed(nodes):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.Import, ast.ImportFrom)):
+            if node not in imports and node is not policy and node is not method:
+                raise ValueError("Nested definitions and imports are forbidden")
+        if isinstance(node, ast.Name) and node.id not in known_names:
+            raise ValueError("Only state, local names, basic builtins and math are available")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id not in calls:
+            raise ValueError("Only basic builtins and math calls are allowed")
+        if isinstance(node, ast.Attribute):
+            math_member = (
+                isinstance(node.value, ast.Name) and node.value.id in modules and node.attr in sandbox._MATH
+            )
+            if not math_member and node.attr not in sandbox._METHODS:
+                raise ValueError("Only public math and collection methods are allowed")
+
+        try:
+            value = _numeric_constant(node, constants)
+        except ArithmeticError as exc:
+            raise ValueError("Invalid numeric expression") from exc
+        if value is not None:
+            if not math.isfinite(value) or any(
+                math.isclose(abs(value), abs(x), rel_tol=1e-12) for x in numbers
+            ):
+                raise ValueError("Forbidden numeric literal")
+            constants[node] = value
 
 
 def validate_self_improver_source(
@@ -217,13 +335,25 @@ def validate_self_improver_source(
         raise ValueError(f"Invalid self-improver syntax: {exc}") from exc
 
     literals = (forbidden_literals,) if isinstance(forbidden_literals, str) else tuple(forbidden_literals)
-    words = tuple(str(item).casefold() for item in literals)
+    is_policy = expected == "SelfImproverPolicy"
+    if is_policy:
+        literals += (0.018, 0.014, 0.18)
+    # Policy numbers are compared by value, not substring (e.g. 0.18 vs 0.185).
+    words = tuple(str(item).casefold() for item in literals if not is_policy or isinstance(item, str))
     numbers = {item for item in literals if type(item) in (int, float)}
 
     def check_text(text: str) -> None:
         folded = text.casefold()
+        if is_policy and (
+            _TASK_ID.search(text) or _PRIVATE_POLICY_FIELDS.search(re.sub("[^a-z0-9]", "", folded))
+        ):
+            raise ValueError("Private policy field or task identifier")
         if _PRIVILEGED.search(text) or _HELD_OUT_ID.search(text) or any(word in folded for word in words):
             raise ValueError("Privileged reference or forbidden task literal")
+
+    if is_policy:
+        check_text(source_code)
+        _check_policy_structure(tree, numbers)
 
     if not any(isinstance(node, (ast.FunctionDef, ast.ClassDef)) for node in tree.body):
         raise ValueError("Expected an improver function or class")

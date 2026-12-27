@@ -22,6 +22,12 @@ _TEACHER_KINDS = (
 )
 _OUTPUT_TYPES = ("action_target", "residual_delta", "recovery_branch")
 _TOOLS = (
+    "probe_cross_timing",
+    "probe_static_offset",
+    "calibrate_spatial_bias",
+    "identify_timing_model",
+    "expand_observations",
+    "sim_branch_search",
     "modify_code",
     "calibrate_params",
     "train_residual_bc",
