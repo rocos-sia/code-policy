@@ -89,6 +89,16 @@ def build_parser() -> argparse.ArgumentParser:
     meta.add_argument("--max-calls", type=int, default=3)
     meta.add_argument("--output-dir", type=Path, default=Path("logs/exp34-meta-rsi"))
 
+    vision = sub.add_parser("vision-rsi", help="Run two waves of force-constrained embodied RSI")
+    vision.add_argument("--backend", choices=("mock", "codex"), default="mock")
+    vision.add_argument("--model", default="gpt-6.3-astra")
+    vision.add_argument("--reasoning-effort", default="high")
+    vision.add_argument("--fast", action="store_true", help="Use the fast Codex service tier")
+    vision.add_argument("--budget-steps", type=int, default=30_000)
+    vision.add_argument("--max-calls", type=int, default=3)
+    vision.add_argument("--safe-force-n", type=float, default=18.0)
+    vision.add_argument("--output-dir", type=Path, default=Path("logs/vision-rsi"))
+
     p_web = sub.add_parser("web", help="Launch Franka-GPT Visual Web Studio (live camera + thinking stream + NL console)")
     p_web.add_argument("--host", default="127.0.0.1")
     p_web.add_argument("--port", type=int, default=8765)
@@ -102,6 +112,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.cmd == "vision-rsi":
+        from franka_rsi.rsi.vision_rsi_loop import run_vision_rsi
+
+        report = run_vision_rsi(**{key: value for key, value in vars(args).items() if key != "cmd"})
+        print(json.dumps({"report": str(args.output_dir / "report.json"),
+                          "promoted": [entry["promoted"] for entry in report["lineage"]],
+                          "gains_pp": report.get("meta_test", {}).get("gains_pp")}))
+        return int("meta_test" not in report)
 
     if args.cmd == "exp34-meta-rsi":
         from franka_rsi.rsi.meta_rsi import run_exp34

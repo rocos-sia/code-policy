@@ -389,6 +389,16 @@ PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
 
 默认运行实验 4。宿主从五类训练故障的历史生成候选改进器，在训练集通过回归门后，用三个留出任务比较同预算下的独立成功率增量。加入 `--experiment 3` 可单独运行自主决策。两种后端均使用真实 MuJoCo，`--backend codex` 会消耗模型额度。详见[复现步骤、预算与报告说明](docs/EXP34_META_RSI.md)。
 
+### Vision V4 · 身体迁移、动态装配与两代力安全晋升
+
+```bash
+PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  /home/rocos/miniconda3/envs/franka-gpt/bin/python -m franka_rsi.main vision-rsi \
+  --backend mock --budget-steps 30000 --max-calls 3 --safe-force-n 18 --output-dir logs/vision-rsi/mock-v4
+```
+
+使用 MuJoCo 3.3.6。两次晋升后，U0、U1、U2 在相同预算下进行冻结配对盲测。查看 `report.md`、`figures.json` 和逐回合 `report.json`。Codex 后端最多调用模型两次，会消耗额度。详见[复现方法、判据和局限](docs/VISION_RSI_V4.md)。
+
 ---
 
 ## 9. 统一坐标系、安全边界与技能编写规范
