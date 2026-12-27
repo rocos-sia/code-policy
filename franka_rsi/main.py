@@ -57,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--fast", action="store_true", help="Codex CLI only: enable service_tier=fast")
     p_rep.add_argument("--max-rounds", type=int, default=5)
 
+    peg = sub.add_parser("peg-in-hole-bench", help="Run the Panda insertion learning benchmark")
+    peg.add_argument("--output-dir", type=Path, default=Path("logs/peg-in-hole-bench"))
+
     p_pick = sub.add_parser("pick-parcel-rsi", help="Evaluate and improve a reactive conveyor policy in MuJoCo")
     p_pick.add_argument("--backend", choices=["mock", "openai", "codex"], default="mock")
     p_pick.add_argument("--model")
@@ -89,6 +92,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.cmd == "peg-in-hole-bench":
+        from franka_rsi.rsi.peg_in_hole_tools import run_benchmark
+
+        report = run_benchmark(args.output_dir)
+        print(json.dumps({"report": str(args.output_dir / "report.json"),
+                          "evaluations": report["evaluations"], "probe": report["probe"]}))
+        return 0
 
     if args.cmd == "exp1-discovery":
         from franka_rsi.rsi.exp1_discovery import Exp1Runner, IsolatedCodexProposer, MockProposer

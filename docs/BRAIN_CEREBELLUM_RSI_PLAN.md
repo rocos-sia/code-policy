@@ -537,13 +537,15 @@ $$
 | `franka_rsi/core/frames.py`、`franka_rsi/core/types.py`、`franka_rsi/core/robot_env.py` | `T_hand_tcp`、关节范围、`RobotState`、`RobotEnv.stop`、`RobotAPI`，固定坐标和执行通道 |
 | `franka_rsi/adapters/pin_ik_solver.py`、`franka_rsi/adapters/ultra_lavira_env.py` | `PinIKSolver`、`validate_real_cell_config`、`UltraLaViRAEnvAdapter._send_safe_q`、`stop`、`estop_latched`、`clear_estop`。策略没有解锁权 |
 | `franka_rsi/sim/mujoco_env.py`、`franka_rsi/sim/pick_parcel_env.py`、`franka_rsi/sim/evaluator.py` | `MuJoCoEnv.check_collision`、`stop` 和急停锁存，`PickParcelEnv._reject`、`execute_chunk`、`_grade`、`EpisodeResult` 与 `evaluate_skill_code`，物理状态和裁判专属 |
+| `franka_rsi/sim/peg_in_hole_env.py`、`franka_rsi/rsi/peg_in_hole_tools.py` | 插销入孔的仿真环境、教师特权信息边界、训练工具与无教师独立评测 |
 | `franka_rsi/cerebellum/protocol.py`、`franka_rsi/cerebellum/clock.py` | `Cerebellum`、动作约束、守卫、`TimingMode` 与 `SimulationClock` |
 | `franka_rsi/cerebellum/sandbox.py`、`franka_rsi/agent/sandbox.py` | `validate_policy_code`、`CerebellumSandbox`、`validate_skill_code`、`_restrict_worker`、`_send_json`、`_recv_json`，隔离、限时与消息校验 |
 | `franka_rsi/cerebellum/cross_timing_rsi.py`、`franka_rsi/main.py` | 冻结整个 v1 基线，包括 `CrossTimingDiagnoser`、`_mock_proposer`、`_gate`、`CerebellumEvolutionEngine.run` 与 CLI。新实验在副本分支上生成策略 |
 | `franka_rsi/agent/evolution_loop.py`、`franka_rsi/agent/llm_client.py` | 既有 `SelfEvolutionEngine` 和 `create_llm_backend`，固定工具入口和权限 |
 | `franka_rsi/evolution/regression_gate.py`、`franka_rsi/evolution/discrepancy_gate.py`、`franka_rsi/evolution/episode_manager.py` | `evaluate_regression_gate`、`diagnose_and_calibrate_episode`、`deploy_with_dual_gate`。旧技能回归、差异校验和部署门不可修改 |
 | `franka_rsi/evolution/version_manager.py`、`skill_library/primitives/`、`skill_library/skill_registry.db` | `SkillRegistry` 和原始技能/数据库受保护。v2 候选不能注册、覆盖或迁移原库 |
-| `franka_rsi/rsi/contracts.py`、`franka_rsi/rsi/boundary.py` | 所有 schema、`BudgetLedger.debit` 与余额校验、`BoundaryEnforcer` 盲测锁、程序筛查、写路径和完整性校验本身 |
+| `franka_rsi/rsi/contracts.py`、`franka_rsi/rsi/boundary.py` | 基础消息合约、`BudgetLedger.debit` 与余额校验、`BoundaryEnforcer` 盲测锁、程序筛查、写路径和完整性校验本身 |
+| `franka_rsi/rsi/toolbox.py` | 技能、教师和学习工具合约，学习决策、可实现性检查、评测与按父技能计算的单位预算收益 |
 | `franka_rsi/rsi/exp1_discovery.py`、`franka_rsi/rsi/exp1_policy.py`、`franka_rsi/rsi/exp1_codex.py`、`franka_rsi/rsi/exp1_report.py` | 实验 1 的主机计费、分组反馈边界、隔离提案、冻结调度和统计口径 |
 | `franka_rsi/__init__.py`、`franka_rsi/core/__init__.py`、`franka_rsi/adapters/__init__.py`、`franka_rsi/sim/__init__.py`、`franka_rsi/cerebellum/__init__.py`、`franka_rsi/agent/__init__.py`、`franka_rsi/evolution/__init__.py`、`franka_rsi/rsi/__init__.py` | 冻结上述包的导入入口 |
 
@@ -572,6 +574,8 @@ franka_rsi/
 └── rsi/
     ├── __init__.py                   本次，导入不触发实验
     ├── contracts.py                  本次，线协议、预算与六个 Protocol
+    ├── toolbox.py                    学习工具合约与改进历史
+    ├── peg_in_hole_tools.py          插销入孔的训练和评测工具
     ├── boundary.py                   本次，写入、盲测、AST 和完整性守卫
     ├── runner.py  gates.py           规划 T0，受信计费、实验调度与元回归
     ├── blind_eval.py  meta.py        规划 T0，封存评分、固定 M 的调用与候选隔离
@@ -588,7 +592,7 @@ skill_library/branches/               规划 Level 1，与原注册库隔离
 依赖方向为调用者 → 被调用者。现有 CLI 不反向依赖新运行器。
 
 ```text
-contracts → cerebellum.protocol → core.frames
+toolbox → contracts → cerebellum.protocol → core.frames
 boundary → contracts + cerebellum.sandbox → agent.sandbox
 未来 runner → boundary + contracts + gates → 已冻结的评测、回归与安全入口
 未来 runner ⇄ 受限消息 ⇄ A–D / 小脑候选（宿主不导入候选源码）

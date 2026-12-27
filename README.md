@@ -365,6 +365,20 @@ PYTHONNOUSERSITE=1 /home/rocos/miniconda3/envs/franka-gpt/bin/python -m franka_r
 
 所有组按训练表现冻结后，主机在四个同速新布局和三个变速新布局上分别做离线与实时评测。变速集经区分性校准，只对提案与选优过程留出。每轮结束写入 `A-001.json` 等审计文件，完整运行结束写入 `report.json` 和 `report.md`。先检查各轮的 `leakage_detected`、`backend_error`、`valid` 及各组的 `usage_complete`，再结合冻结源码和逐布局数据判断结果。运行期间修改 T0 清单内的文件会导致完整性校验失败。
 
+### V3 · Panda 插孔与残差学习
+
+```bash
+PYTHONNOUSERSITE=1 /home/rocos/miniconda3/envs/franka-gpt/bin/python -m franka_rsi.main peg-in-hole-bench \
+  --output-dir logs/peg-in-hole-bench
+```
+
+本实验只用 MuJoCo、现有 Panda 模型和 `PinIKSolver` 驱动仿真。两层 MLP、Adam 与成对扰动策略搜索使用 NumPy。无需相机、机器人或 LLM。12 个训练布局用于螺旋参数选择、示范和学习。所有策略冻结后，在另外 12 个布局上逐一独立运行，再单独运行教师辅助诊断。
+
+- P0 跟踪估计孔位。P1 恒力搜索采用训练集选出的螺旋参数。P2 在触口后按真实偏心纠正，禁用教师后回退到 P0。
+- P3 拟合教师与 P0 在同一状态的动作差。P4 聚合学生访问状态的教师标签。P5 从 P4 出发，仅凭仿真奖励调整输出层。探针只保留相对 XYZ，成功率差距超过 20 个百分点时提示缺失观测。
+- `report.md` 汇总两套成功率与训练成本，`report.json` 保存布局、逐回合结果和工具配置。`improvement_history.json` 可以用 `ImprovementHistory.from_json` 读取。按父技能计算的独立成功率增益除以训练、盲测和辅助诊断的总交互步数，再乘以 1000，即每千步收益。
+- 用 `ResidualMLP.load(path)` 加载输出目录中的 `.npz`。策略只接收估计孔坐标系中的学生观测。18 N 是减载触发值，瞬时峰值可能更高。仿真报告不能作为真机部署许可。
+
 ---
 
 ## 9. 统一坐标系、安全边界与技能编写规范
