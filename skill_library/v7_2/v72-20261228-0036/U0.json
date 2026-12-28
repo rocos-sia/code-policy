@@ -1,0 +1,16 @@
+{
+  "blend": 0.3,
+  "coast": 0.65,
+  "consistency": 0.085,
+  "crawl": 0.0042,
+  "cruise": 0.0052,
+  "dual": true,
+  "early": 0.02,
+  "guard": 0.0026,
+  "local": 0.85,
+  "rebound": 0.25,
+  "risk": 0.55,
+  "speed": 0.0044,
+  "stroke": 0.018,
+  "tracking": 0.0
+}
