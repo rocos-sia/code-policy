@@ -1,0 +1,15 @@
+{
+  "base": {
+    "crawl": 0.003995630636898514,
+    "gain": 0.014127238362870448,
+    "lag": 0.15000000000000002,
+    "margin": 0.00253,
+    "mode": "response",
+    "speed": 0.006154107066214281,
+    "tracking": 0.9
+  },
+  "kind": "code_plus_residual",
+  "sha256": "7190b85cb1e1624bf92b6dec379bbf2c6ffc4f10aeb63feb420ab04713c68c8a",
+  "source": 8821200,
+  "weights": "8821200-always_bc.npz"
+}

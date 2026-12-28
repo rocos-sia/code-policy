@@ -1,0 +1,29 @@
+{
+  "bc_steps": 1260,
+  "dagger_rounds": 2,
+  "dagger_steps": 1180,
+  "fallback": "keep",
+  "fit": {
+    "bc_pressure": 0.5148055929102873,
+    "clearance_quantile": 0.2563576109208204,
+    "dagger_pressure": 0.4611281485329157,
+    "misses": 0,
+    "n": 18,
+    "rescued": 0,
+    "reserve": 0.7843218038922106
+  },
+  "speed": 0.0037732461359430733,
+  "travel": 0.017851814197871706,
+  "tree": {
+    "feature": "margin",
+    "left": {
+      "n": 7,
+      "route": "residual_bc"
+    },
+    "right": {
+      "n": 11,
+      "route": "parametric_law"
+    },
+    "threshold": 0.713695442526356
+  }
+}

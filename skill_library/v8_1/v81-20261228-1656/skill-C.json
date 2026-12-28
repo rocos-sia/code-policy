@@ -1,0 +1,27 @@
+{
+  "base": {
+    "crawl": 0.0038,
+    "gain": 0.05,
+    "lag": 0.1,
+    "margin": 0.00253,
+    "mode": "response",
+    "speed": 0.006278345647351445,
+    "tracking": 0.9
+  },
+  "kind": "code_plus_residual",
+  "policy": {
+    "abort": 12.25,
+    "always": "safe_residual_rl",
+    "expand": 1.18,
+    "generations": 3,
+    "shrink": 0.74,
+    "sigma": 1.37,
+    "stop": 1.97,
+    "threshold": 3.26,
+    "warn": 9.05
+  },
+  "route": "safe_residual_rl",
+  "sha256": "5b9548204916e904a7441a465ab32b4b40f99503d7f33e7fdb1d2a8dffc9b95e",
+  "source": 8121200,
+  "weights": "8121200-always_safe_rl.npz"
+}

@@ -1,0 +1,9 @@
+{
+  "bc_steps": 1400,
+  "dagger_rounds": 2,
+  "dagger_steps": 1300,
+  "fallback": "residual_dagger",
+  "rule": "parent",
+  "speed": 0.004,
+  "travel": 0.02
+}

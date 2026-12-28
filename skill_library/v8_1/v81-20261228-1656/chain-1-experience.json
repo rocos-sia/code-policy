@@ -1,0 +1,353 @@
+[
+  {
+    "advantage": 0,
+    "best": 0.0,
+    "cost": 1003,
+    "load": 2.4733825561964236,
+    "param": 1,
+    "peaks": [
+      2.5199780612868032
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 44.55822463475222,
+      "param_residual": 1.1996450570606183,
+      "peak": 2.6550484234245655,
+      "post_release_rebound": -0.00043346054528931033,
+      "shield_abort_pos": null,
+      "stall_progress": 0.9841509159606013
+    }
+  },
+  {
+    "advantage": 0,
+    "best": 1.85,
+    "cost": 9107,
+    "load": 2.9129107731411783,
+    "param": 1,
+    "peaks": [
+      3.052021735079789,
+      2.989391441414507,
+      2.953296768677691,
+      3.0236803822131524,
+      2.8292596094130165,
+      3.0719559236550102,
+      3.0181183105239198
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 53.22783550955217,
+      "param_residual": 1.426810602496532,
+      "peak": 3.1043805268685727,
+      "post_release_rebound": -0.00022538930084459174,
+      "shield_abort_pos": null,
+      "stall_progress": 0.9871434412539191
+    }
+  },
+  {
+    "advantage": 0,
+    "best": 0.0,
+    "cost": 1005,
+    "load": 2.8672265912016672,
+    "param": 1,
+    "peaks": [
+      2.975321745984427
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 54.04563047899293,
+      "param_residual": 1.4813487180431033,
+      "peak": 3.110707452161199,
+      "post_release_rebound": -0.00024109864384591617,
+      "shield_abort_pos": null,
+      "stall_progress": 0.9657595022085557
+    }
+  },
+  {
+    "advantage": 0,
+    "best": 0.0,
+    "cost": 1003,
+    "load": 2.832030549275,
+    "param": 1,
+    "peaks": [
+      4.686390512002259
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 55.57982976519299,
+      "param_residual": 1.4819700770338582,
+      "peak": 3.102102406457937,
+      "post_release_rebound": -6.691728164198718e-06,
+      "shield_abort_pos": null,
+      "stall_progress": 0.9663692758816136
+    }
+  },
+  {
+    "advantage": 0,
+    "best": 0.0,
+    "cost": 1014,
+    "load": 2.6796059101641547,
+    "param": 1,
+    "peaks": [
+      2.989718095539743
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 50.19283283737663,
+      "param_residual": 1.3140380659967343,
+      "peak": 2.8241428076888315,
+      "post_release_rebound": -0.0001800966595262854,
+      "shield_abort_pos": null,
+      "stall_progress": 0.9932092191658556
+    }
+  },
+  {
+    "advantage": 0,
+    "best": 0.0,
+    "cost": 1014,
+    "load": 2.8436614277048213,
+    "param": 1,
+    "peaks": [
+      2.8815463979142386
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 50.239931075700824,
+      "param_residual": 1.2803389182578058,
+      "peak": 2.937861721503128,
+      "post_release_rebound": -0.00012962395989291053,
+      "shield_abort_pos": null,
+      "stall_progress": 0.9886125084099111
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3132,
+    "load": 3.529693076523863,
+    "param": 0,
+    "peaks": [
+      4.49639433174592
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 53.86633155040059,
+      "param_residual": 3.607109808204288,
+      "peak": 6.8778060556101135,
+      "post_release_rebound": -0.00011473713473925118,
+      "shield_abort_pos": 0.04862265682220776,
+      "stall_progress": 0.6226268190164268
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3055,
+    "load": 3.9125421506767566,
+    "param": 0,
+    "peaks": [
+      3.851658391093259
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 47.33184485895374,
+      "param_residual": 2.327800184660835,
+      "peak": 6.050190886432926,
+      "post_release_rebound": -8.998527952308599e-05,
+      "shield_abort_pos": 0.04787325655899358,
+      "stall_progress": 0.6084523898102863
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3270,
+    "load": 3.3723904923245995,
+    "param": 0,
+    "peaks": [
+      4.0853552497491865
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 55.595607407681676,
+      "param_residual": 3.158451679553564,
+      "peak": 6.396401490205543,
+      "post_release_rebound": -4.7315802171266075e-05,
+      "shield_abort_pos": 0.047313894333258916,
+      "stall_progress": 0.598937717398925
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3395,
+    "load": 3.695808887530178,
+    "param": 0,
+    "peaks": [
+      4.393869675156985
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 44.57568620699593,
+      "param_residual": 3.4030525962210456,
+      "peak": 6.596783264992201,
+      "post_release_rebound": -0.00030033217158909054,
+      "shield_abort_pos": 0.04600198967755639,
+      "stall_progress": 0.5740081866175537
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3213,
+    "load": 3.461499068494723,
+    "param": 0,
+    "peaks": [
+      5.0585605077088
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 45.969342107734526,
+      "param_residual": 2.412515742882973,
+      "peak": 5.740134263396352,
+      "post_release_rebound": -0.0005663033622233526,
+      "shield_abort_pos": 0.04507003689974923,
+      "stall_progress": 0.5710657214053343
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.85,
+    "cost": 8178,
+    "load": 3.2961716281782416,
+    "param": 0,
+    "peaks": [
+      3.8299627384840305,
+      3.79477621947332,
+      3.823531601713024,
+      5.223872506203149
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 48.4312894384659,
+      "param_residual": 3.022797005270278,
+      "peak": 5.796860667206689,
+      "post_release_rebound": -9.307015553866593e-05,
+      "shield_abort_pos": 0.04696877838209776,
+      "stall_progress": 0.5823474190785541
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3164,
+    "load": 3.009599723620131,
+    "param": 0,
+    "peaks": [
+      4.670902162275254
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 50.03958333564922,
+      "param_residual": 5.715702867191752,
+      "peak": 7.437586057968733,
+      "post_release_rebound": -0.00021950086395194912,
+      "shield_abort_pos": 0.06012363056950512,
+      "stall_progress": 0.7610572994420899
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 2980,
+    "load": 2.5475939293419896,
+    "param": 0,
+    "peaks": [
+      4.150950271549696
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 77.3871163781823,
+      "param_residual": 5.6472756830514985,
+      "peak": 7.218631255147201,
+      "post_release_rebound": -0.00039350898259371547,
+      "shield_abort_pos": 0.059941370431229685,
+      "stall_progress": 0.7511157247130751
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3169,
+    "load": 2.78393554886881,
+    "param": 0,
+    "peaks": [
+      4.802294968672054
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 53.50512686161403,
+      "param_residual": 5.035904170573319,
+      "peak": 6.643399727158869,
+      "post_release_rebound": -0.0006506307722251581,
+      "shield_abort_pos": 0.060233192652310114,
+      "stall_progress": 0.7484433838699052
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3200,
+    "load": 2.961043792560741,
+    "param": 0,
+    "peaks": [
+      4.775949211458607
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 78.1492764864973,
+      "param_residual": 5.705097328925853,
+      "peak": 7.321342640293842,
+      "post_release_rebound": -0.0003102124109520821,
+      "shield_abort_pos": 0.05855586802044552,
+      "stall_progress": 0.7463939956144812
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 3122,
+    "load": 2.761406767227882,
+    "param": 0,
+    "peaks": [
+      4.51244517918064
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 69.76171493017134,
+      "param_residual": 5.898604913810896,
+      "peak": 7.4773380724139855,
+      "post_release_rebound": -0.0009252521257255286,
+      "shield_abort_pos": 0.061757540615725776,
+      "stall_progress": 0.7722383508121995
+    }
+  },
+  {
+    "advantage": 1,
+    "best": 1.3171839350651031,
+    "cost": 2974,
+    "load": 2.370302574546646,
+    "param": 0,
+    "peaks": [
+      4.4314166913370805
+    ],
+    "safe": 1,
+    "signature": {
+      "force_ramp_slope": 75.16568328921163,
+      "param_residual": 5.36389912509695,
+      "peak": 7.003994378358743,
+      "post_release_rebound": -0.00019640139879167906,
+      "shield_abort_pos": 0.05986804077934518,
+      "stall_progress": 0.7561381249536122
+    }
+  }
+]

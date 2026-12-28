@@ -1,0 +1,15 @@
+{
+  "base": {
+    "crawl": 0.003995630636898514,
+    "gain": 0.014127238362870448,
+    "lag": 0.15000000000000002,
+    "margin": 0.00253,
+    "mode": "response",
+    "speed": 0.006154107066214281,
+    "tracking": 0.9
+  },
+  "kind": "code_plus_residual",
+  "sha256": "f13324f5252b624bcefe0192d7469d452931da30c25913a530416b3fecc9d358",
+  "source": 8821200,
+  "weights": "8821200-always_dagger.npz"
+}

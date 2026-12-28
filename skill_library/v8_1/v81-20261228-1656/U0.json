@@ -1,0 +1,11 @@
+{
+  "abort": 12.25,
+  "expand": 1.18,
+  "generations": 3,
+  "rule": "hold",
+  "shrink": 0.74,
+  "sigma": 1.37,
+  "stop": 1.97,
+  "threshold": 3.45,
+  "warn": 9.05
+}
