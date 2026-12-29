@@ -1,0 +1,552 @@
+[
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.7875456335441618,
+      "error_mm": -78.65931061320846,
+      "lag": 4,
+      "low_progress_retreat": true,
+      "normal": [
+        -0.7075850371564688,
+        0.6741390289597565,
+        -0.21180175831535328
+      ],
+      "peak": 3.2934413996862366,
+      "point": [
+        0.424531824245128,
+        -0.1373277012793132,
+        0.17882660212308898
+      ],
+      "progress": 0.01213465885391873,
+      "retreats": 3,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-0",
+    "policy": {
+      "back": 7.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        7.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 0,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.5610755004394294,
+      "error_mm": -77.93825652616371,
+      "lag": 10,
+      "low_progress_retreat": false,
+      "normal": [
+        -0.7095710597458021,
+        -0.6716879349478024,
+        -0.21294184468247682
+      ],
+      "peak": 3.890386305033866,
+      "point": [
+        0.4346154277480652,
+        0.10132888089280301,
+        0.180062185926618
+      ],
+      "progress": 0.01128871702121473,
+      "retreats": 1,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-3",
+    "policy": {
+      "back": 5.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        5.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 3,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.6023633060196079,
+      "error_mm": -78.7661094946025,
+      "lag": 6,
+      "low_progress_retreat": true,
+      "normal": [
+        -0.7095028720318872,
+        -0.6717539408731934,
+        -0.21296083560090964
+      ],
+      "peak": 3.786939433466262,
+      "point": [
+        0.41961341897875454,
+        0.13014762274695987,
+        0.1774629918650831
+      ],
+      "progress": 0.010710907030376405,
+      "retreats": 2,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-5",
+    "policy": {
+      "back": 6.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        6.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 5,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": true,
+      "drag": 0.9471175763074068,
+      "error_mm": -78.18143783169401,
+      "lag": 4,
+      "low_progress_retreat": true,
+      "normal": [
+        -0.7071067811865476,
+        -0.6745841957648919,
+        -0.21198151528903122
+      ],
+      "peak": 3.39532484510004,
+      "point": [
+        0.3959329430894019,
+        0.17840777979661088,
+        0.17463289789165432
+      ],
+      "progress": 0.011582196555331112,
+      "retreats": 6,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-8",
+    "policy": {
+      "back": 8.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        8.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 8,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.5182789757455114,
+      "error_mm": -78.16689938708765,
+      "lag": 4,
+      "low_progress_retreat": false,
+      "normal": [
+        -0.7095774925592058,
+        -0.6716819214656071,
+        -0.2129393773581113
+      ],
+      "peak": 3.198961672430702,
+      "point": [
+        0.44300692301880884,
+        0.1012355618060328,
+        0.1800392690517192
+      ],
+      "progress": 0.009939148755625042,
+      "retreats": 1,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-10",
+    "policy": {
+      "back": 5.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        5.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 10,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.5479331014133043,
+      "error_mm": -78.03086497024513,
+      "lag": 4,
+      "low_progress_retreat": false,
+      "normal": [
+        -0.7095990152368953,
+        -0.6716618395229301,
+        -0.21293100033462078
+      ],
+      "peak": 4.651782225384061,
+      "point": [
+        0.3910334995022684,
+        0.10113492078742756,
+        0.179883958194347
+      ],
+      "progress": 0.011204141004934939,
+      "retreats": 1,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-11",
+    "policy": {
+      "back": 5.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        5.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 11,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.7116315918748526,
+      "error_mm": -78.05355532682844,
+      "lag": 8,
+      "low_progress_retreat": true,
+      "normal": [
+        -0.7071067811865475,
+        -0.6745871039271967,
+        -0.21197226048499254
+      ],
+      "peak": 3.2889402550885496,
+      "point": [
+        0.40384187827793566,
+        0.18975006972656064,
+        0.1779000709914863
+      ],
+      "progress": 0.01215980173029346,
+      "retreats": 3,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-12",
+    "policy": {
+      "back": 7.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        7.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 12,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": true,
+      "drag": 0.9625046956720507,
+      "error_mm": -78.53057060542167,
+      "lag": 11,
+      "low_progress_retreat": true,
+      "normal": [
+        -0.7075944625089947,
+        0.6741309734402482,
+        -0.21179590948625593
+      ],
+      "peak": 3.152012781665191,
+      "point": [
+        0.38091259609557476,
+        -0.09886918992607392,
+        0.17474668418432826
+      ],
+      "progress": 0.009637975031115596,
+      "retreats": 6,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-16",
+    "policy": {
+      "back": 8.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        8.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 16,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.49325986570494296,
+      "error_mm": -78.65372835358653,
+      "lag": 5,
+      "low_progress_retreat": false,
+      "normal": [
+        -0.7908659420113598,
+        0.5698621461580523,
+        -0.22313268730202424
+      ],
+      "peak": 3.3814340773939393,
+      "point": [
+        0.4552741254321518,
+        -0.09097363433830284,
+        0.1800986446284925
+      ],
+      "progress": 0.010600770314419802,
+      "retreats": 1,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-27",
+    "policy": {
+      "back": 5.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        5.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 27,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.7704017535675624,
+      "error_mm": -78.30740605574738,
+      "lag": 4,
+      "low_progress_retreat": true,
+      "normal": [
+        -0.7075812127511562,
+        0.6741489725938217,
+        -0.21178288437052134
+      ],
+      "peak": 3.847097410177201,
+      "point": [
+        0.387986974967653,
+        -0.17102678124434947,
+        0.1745660830857349
+      ],
+      "progress": 0.015918291092949722,
+      "retreats": 5,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-28",
+    "policy": {
+      "back": 8.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        8.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 28,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  },
+  {
+    "diagnosis": {
+      "contact_rank": 3,
+      "continuous": false,
+      "drag": 0.5773397689708794,
+      "error_mm": -78.01176955581357,
+      "lag": 9,
+      "low_progress_retreat": true,
+      "normal": [
+        -0.7094855345365474,
+        -0.6717705837908599,
+        -0.21296609832712052
+      ],
+      "peak": 3.7504576693388083,
+      "point": [
+        0.3951570885813042,
+        0.17110417013251022,
+        0.17874404326776597
+      ],
+      "progress": 0.009291948201675842,
+      "retreats": 2,
+      "signature": "blocked",
+      "stage": 2
+    },
+    "key": "F1-U0-29",
+    "policy": {
+      "back": 6.0,
+      "height": 45.0,
+      "lead": 0.0,
+      "offset": [
+        6.0,
+        0.0,
+        0.0
+      ],
+      "retry": 2,
+      "speed": 2.5,
+      "stage": 2,
+      "stop": 1.0,
+      "warn": 5.0,
+      "weights": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "seed": 29,
+    "split": "F1",
+    "winner": "search_recovery_action"
+  }
+]

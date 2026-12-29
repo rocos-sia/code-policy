@@ -1,0 +1,5 @@
+{
+  "pick": {"height": 0.021, "lead_s": 0.09, "gap": 0.039},
+  "insert": {"stand_off": 0.010, "offset_step": 0.006},
+  "vault": {"strategy": "probe_and_rank", "chain": 1}
+}
