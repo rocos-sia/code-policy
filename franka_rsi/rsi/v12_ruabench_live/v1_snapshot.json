@@ -1,0 +1,216 @@
+{
+  "version": "v1",
+  "controller_params": {
+    "max_dq_fast": 0.24,
+    "max_dq_carry": 0.16,
+    "max_dq_grasp": 0.14,
+    "z_hover": 0.135,
+    "z_grasp": 0.01,
+    "z_lift": 0.235,
+    "z_basket_hover": 0.24,
+    "z_basket_drop": 0.02,
+    "z_return_place": 0.024,
+    "close_ticks": 12,
+    "open_ticks": 10,
+    "inspect_ticks": 16,
+    "extra_lead_s": 0.15,
+    "grasp_width_min_m": 0.014,
+    "grasp_zone_lo_y": -0.34,
+    "grasp_zone_hi_y": 0.24,
+    "return_preferred_y": 0.22
+  },
+  "source_sha256": {
+    "__init__.py": "8cb411d88aa5cc2e96346a924116bf17883a4ab03180273047a6228fbde5aead",
+    "__main__.py": "a53452b5e9fd7db92a4cb2284af63c4ae7801a8752974702dc033c79459479b1",
+    "controller.py": "e9e95928195fb9fa6341fc7b6cc4021044c0eafdbc3790ec93f5dbd0a1c651a3",
+    "kinematics.py": "b5887ab9c6e8308ce76f9f5774ac93fd870401ceb84ff5db573ce759bf94a00d",
+    "perception.py": "ebda3a012992c859f979399afd6305f907be3e8cca3ac3cdd88a8a8bc343489e",
+    "spec.py": "2f1d2e5f2789daf13ea161c07bf0c91d45a2125f41100c43ef0ef9807ce52884"
+  },
+  "other_sha256": {
+    "franka_rsi/rsi/v12_ruabench_live/REPLAY.md": "16a2ee7e266ed6aac6aae65bd1ea55fa420cd54df1b513c1c43a7033fbc04197",
+    "franka_rsi/rsi/v12_ruabench_live/v0_snapshot.json": "3efccfbc8438a9d8f2be5caa80d3d522f08dec62320ab2fd03088e4d2ba66cec",
+    "tests/test_v12_ruabench_live.py": "c29a60d352965833a15c60f9c96201b656ecd3920ca4ca1fdb5d09dfa307fccf"
+  },
+  "diagnostics": [
+    {
+      "frame": "call0005",
+      "main": [
+        {
+          "y": -0.01718,
+          "shape": "tube",
+          "box": [
+            299,
+            331,
+            326,
+            371
+          ],
+          "area": 953,
+          "top": false,
+          "ocr": [
+            null,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "y": -0.46166,
+          "shape": "tube",
+          "box": [
+            92,
+            331,
+            140,
+            375
+          ],
+          "area": 1061,
+          "top": false,
+          "ocr": [
+            null,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "wrist": [
+        null,
+        0.0,
+        0.0
+      ],
+      "wrist_strip": [
+        null,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "frame": "call0051",
+      "main": [
+        {
+          "y": -0.04044,
+          "shape": "tube",
+          "box": [
+            290,
+            331,
+            315,
+            370
+          ],
+          "area": 827,
+          "top": false,
+          "ocr": [
+            null,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "y": -0.09931,
+          "shape": "tube",
+          "box": [
+            263,
+            331,
+            290,
+            369
+          ],
+          "area": 810,
+          "top": false,
+          "ocr": [
+            null,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "wrist": [
+        null,
+        0.0,
+        0.0
+      ],
+      "wrist_strip": [
+        null,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "frame": "call0282",
+      "main": [
+        {
+          "y": -0.30074,
+          "shape": "carton",
+          "box": [
+            161,
+            331,
+            209,
+            381
+          ],
+          "area": 1507,
+          "top": true,
+          "ocr": [
+            null,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "wrist": [
+        6,
+        0.6683658361434937,
+        0.06332153081893921
+      ],
+      "wrist_strip": [
+        null,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "frame": "call0491",
+      "main": [
+        {
+          "y": 0.16859,
+          "shape": "carton",
+          "box": [
+            376,
+            331,
+            417,
+            378
+          ],
+          "area": 1326,
+          "top": true,
+          "ocr": [
+            null,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "y": -0.29928,
+          "shape": "carton",
+          "box": [
+            162,
+            331,
+            210,
+            381
+          ],
+          "area": 1504,
+          "top": true,
+          "ocr": [
+            null,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "wrist": [
+        5,
+        0.8184730410575867,
+        0.2516487240791321
+      ],
+      "wrist_strip": [
+        null,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}
