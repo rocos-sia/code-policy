@@ -41,6 +41,13 @@ def fk(q: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return tcp, r_hand, jac
 
 
+def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Cross product for two fixed 3-vectors in the IK inner loop."""
+    x, y, z = a
+    u, v, w = b
+    return np.array([y * w - z * v, z * u - x * w, x * v - y * u])
+
+
 def solve_ik(
     q_seed: np.ndarray,
     target_pos: np.ndarray,
@@ -59,19 +66,21 @@ def solve_ik(
     ty = ty - np.dot(ty, tz) * tz
     ty = ty / max(float(np.linalg.norm(ty)), 1e-9)
     q_ref = Q_INIT if q_null is None else np.asarray(q_null, dtype=np.float64)
+    damping = 1.2e-3 * np.eye(6)
+    identity = np.eye(7)
 
     for _ in range(iters):
         tcp, rh, jac = fk(q)
         ep = tpos - tcp
-        ez = np.cross(rh[:, 2], tz)
-        ey = np.cross(rh[:, 1], ty)
+        ez = _cross3(rh[:, 2], tz)
+        ey = _cross3(rh[:, 1], ty)
         er = ez + 0.65 * ey
         if float(np.linalg.norm(ep)) < 5e-4 and float(np.linalg.norm(er)) < 5e-3:
             break
-        err = np.r_[ep, 0.55 * er]
-        jjt = jac @ jac.T + 1.2e-3 * np.eye(6)
+        err = np.concatenate((ep, 0.55 * er))
+        jjt = jac @ jac.T + damping
         j_pinv = jac.T @ np.linalg.inv(jjt)
-        null = (np.eye(7) - j_pinv @ jac) @ (0.12 * (q_ref - q))
+        null = (identity - j_pinv @ jac) @ (0.12 * (q_ref - q))
         dq = j_pinv @ err + null
         q = np.clip(q + np.clip(dq, -0.18, 0.18), Q_LO_SAFE, Q_HI_SAFE)
     return q

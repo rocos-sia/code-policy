@@ -24,7 +24,15 @@ from .perception import (
     Reading,
     TrackedParcel,
     parse_target_number,
+    project_base_to_uv,
 )
+
+# Preserve the 20 Hz parameter file units. Timers run on the state clock.
+_PERIOD = 1.0 / 20
+_MAX_FRAME_AGE = 0.25
+_CONTACT_BUDGET_S = 4.5
+_SWEEP_HOVER_Z = 0.110
+_TUBE_DROP_INSET = 0.010
 
 # Diagonal 45-deg yaw alignment over wire basket triples cavity clearance for 18 cm tubes.
 _DIAG_Y = (float(np.sin(np.pi / 4.0)), -float(np.cos(np.pi / 4.0)), 0.0)
@@ -61,6 +69,7 @@ class ControllerParams:
     finger_center_y: float = 0.047
     separate_z: float = 0.027
     separate_distance: float = 0.050
+    sweep_speed_m_s: float = 0.055
 
 
 class CTr01Policy:
@@ -79,7 +88,11 @@ class CTr01Policy:
         self.perc = BeltPerception()
         self.target_num: int | None = None
         self.phase = "WAIT"
+        self.wait_goal = None
         self.phase_ticks = 0
+        self.phase_start_t = 0.0
+        self.dt = _PERIOD
+        self.last_action = None
         self.active_track_id: int | None = None
         self.active_is_known_target = False
         self.active_needs_inspect = False
@@ -88,11 +101,19 @@ class CTr01Policy:
         self.partner_id: int | None = None
         self.sweep_direction = 0
         self.sweep_y = self.sweep_start_t = self.sweep_offset = 0.0
+        self.sweep_distance = self.params.separate_distance
+        self.swept_pair: tuple[TrackedParcel, TrackedParcel, float] | None = None
+        self.sweep_intercept = False
+        self.reacquire_t = -np.inf
+        self.search_y = None
+        self.drop_ready_t = None
         self.grasp_xy = np.array([BELT_X_CENTER, 0.0], dtype=np.float64)
         self.return_y = self.params.return_preferred_y
         self.inspect_votes: dict[int, float] = {}
+        self.strong_held_digits: set[int] = set()
         self.view_side = 0
         self.view_frames = 0
+        self.hover_ready_t = None
         self.remaining_views: list[int] = []
         self.inspect_pose = Q_INSPECT
         self.inspect_ready_t = -np.inf
@@ -102,22 +123,45 @@ class CTr01Policy:
         self.call_count = 0
         self.last_trace: dict = {}
 
+    @property
+    def phase_s(self) -> float:
+        return round((self.last_state_t or 0.0) - self.phase_start_t, 9)
+
+    def _step(self, q, goal, limit):
+        # Respect both the joint step cap and its nominal rate for short steps.
+        return step_toward_q(q, goal, limit * min(1.0, self.dt / _PERIOD))
+
+    def _in_window(self, y: float, vy: float) -> bool:
+        # Reserve travel, descent and closing time at the far end.
+        return (
+            self.params.grasp_zone_lo_y <= y <= self.params.grasp_zone_hi_y
+            and y + max(0, vy) * 1.6 <= 0.38
+        )
+
     def _pick_candidate(self, now: float) -> TrackedParcel | None:
         """Only observed, settled parcels can start a new intercept."""
         p = self.params
         eligible = []
         for t in self.perc.tracks:
             if t.status not in ("target", "unknown") and not (
-                t.status == "unread" and t.has_top_label
+                t.status == "unread" and (t.has_top_label or t.shape_hint == "tube")
             ):
                 continue
             lo = p.grasp_zone_lo_y + (0 if t.status == "target" else 0.04)
-            if not (t.settled(now) and lo <= t.y <= p.grasp_zone_hi_y):
-                continue
-            # Reserve space for arm travel, descent and closing at the far end.
-            if t.y + max(0, t.vy) * 1.6 > 0.38:
+            if not (t.settled(now) and lo <= t.y and self._in_window(t.y, t.vy)):
                 continue
             if t.separation_attempts >= 2 and not self._clear_to_grasp(t, now):
+                continue
+            neighbors = [
+                other.y - t.y
+                for other in self.perc.tracks
+                if other is not t and abs(other.y - t.y) <= 0.085
+            ]
+            if neighbors and min(neighbors) < 0 < max(neighbors):
+                # Free an outside member of a cluster first.
+                continue
+            partner = self._partner(t)
+            if partner is not None and self._separation_plan(t, partner, now) is None:
                 continue
             eligible.append(t)
         return max(
@@ -125,6 +169,7 @@ class CTr01Policy:
             key=lambda t: (
                 t.status == "target",
                 self.target_num in t.digit_votes,
+                self._clear_to_grasp(t, now),
                 t.status != "unread",
                 t.y <= 0.24,
                 t.y,
@@ -135,8 +180,12 @@ class CTr01Policy:
     def _clear_to_grasp(self, tr: TrackedParcel, now: float) -> bool:
         # The open fingers need clearance on both sides. Reacquire after
         # rolling parcels collide rather than descending on a merged centroid.
-        if not tr.settled(now) or any(
-            abs(tr.y - y) < half + 0.085 for y, half in self.perc.obstacles
+        if (
+            not self.perc.belt_recent(now, _MAX_FRAME_AGE)
+            or not tr.settled(
+                now, fitted=self.sweep_intercept and self.phase == "DESCEND"
+            )
+            or any(abs(tr.y - y) < half + 0.085 for y, half in self.perc.obstacles)
         ):
             return False
         for other in self.perc.tracks:
@@ -149,17 +198,16 @@ class CTr01Policy:
         return True
 
     def _partner(self, tr: TrackedParcel) -> TrackedParcel | None:
-        if tr.shape_hint != "tube":
-            return None
-        return next(
+        return min(
             (
                 other
                 for other in self.perc.tracks
-                if other.shape_hint == "tube"
+                if "tube" in (tr.shape_hint, other.shape_hint)
                 and not other.missed_frames
                 and 0.042 <= abs(tr.y - other.y) <= 0.085
             ),
-            None,
+            key=lambda t: (t.shape_hint != "tube", abs(tr.y - t.y)),
+            default=None,
         )
 
     def _record_wrist(self, tr: TrackedParcel, reading: Reading) -> None:
@@ -177,7 +225,8 @@ class CTr01Policy:
         self._vote(tr.digit_votes, reading)
         verdict = self._verdict(tr.digit_votes)
         if len(tr.digit_votes) > 1:
-            tr.status = "unknown"
+            if tr.status != "unread":
+                tr.status = "unknown"
         elif verdict is not None:
             tr.status = "target" if verdict == self.target_num else "skip"
 
@@ -213,6 +262,110 @@ class CTr01Policy:
             )
         )
 
+    def _sweep_clear(self, tr, partner, mid, vy, side):
+        """The far pad moves on one side of the seam only."""
+        if any(abs(oy - mid) < half + 0.23 for oy, half in self.perc.obstacles):
+            return False
+        for other in self.perc.tracks:
+            if other is tr or other is partner:
+                continue
+            start = side * (other.y - mid)
+            end = start + side * (other.vy - vy) * _CONTACT_BUDGET_S
+            if min(start, end) < 0.23 and max(start, end) > -0.075:
+                return False
+        return True
+
+    def _separation_plan(self, tr, partner, now):
+        """A neighbor blocks the fingers even when there is no safe push."""
+        gap = partner.y - tr.y
+        relative_vy = partner.vy - tr.vy
+        if (
+            not self.perc.belt_recent(now, _MAX_FRAME_AGE)
+            or not tr.settled(now)
+            or not partner.settled(now)
+            or abs(relative_vy) >= 0.010
+            or abs(gap + 0.65 * relative_vy) > 0.085
+            or max(tr.separation_attempts, partner.separation_attempts) >= 2
+            or tr.status in ("skip", "inspected_skip")
+            or self._prefer_partner(tr, partner)
+        ):
+            return None
+        mid = (tr.y + partner.y) / 2
+        vy = (tr.vy + partner.vy) / 2
+        p = self.params
+        # Prefer moving the neighbor, but try the opposite free side if
+        # the first stroke would run the hand or a parcel out of reach.
+        for moving, stationary in ((partner, tr), (tr, partner)):
+            side = 1 if moving.y > mid else -1
+            if moving.shape_hint != "tube" or not self._sweep_clear(
+                tr, partner, mid, vy, side
+            ):
+                continue
+            distance = p.separate_distance
+            if moving is tr and side * vy < 0:
+                # Reserve up to one second of belt travel for rebound.
+                distance += min(0.020, abs(vy))
+            drift = _CONTACT_BUDGET_S * vy
+            if not self._in_window(moving.y + drift + side * distance, vy):
+                continue
+            if not self._in_window(stationary.y + drift, vy):
+                continue
+            y = mid + side * p.finger_center_y + 0.12 * vy
+            end = y + side * distance + drift
+            if (
+                max(abs(y), abs(y + side * distance), abs(y + 3.0 * vy), abs(end))
+                <= 0.36
+            ):
+                return y, side, vy, distance
+        return None
+
+    def _remember_sweep(self, tr, progress):
+        """Only compensate a confirmed target moved by a completed stroke."""
+        if tr is None or tr.status != "target" or tr.shape_hint != "tube":
+            return
+        anchor = next(
+            (t for t in self.perc.tracks if t.track_id == self.partner_id), None
+        )
+        if anchor is not None and self.sweep_direction * (tr.y - anchor.y) > 0:
+            self.swept_pair = tr, anchor, self.sweep_direction * progress
+
+    def _match_sweep(self, dets, img_t):
+        """Correct one prediction only when both bodies account for the stroke."""
+        moved, anchor, travel = self.swept_pair
+        self.swept_pair = None
+        if img_t - self.reacquire_t > _MAX_FRAME_AGE or self.perc.obstacles:
+            return None
+        # The far side of the anchor can still touch a third parcel. On the
+        # swept side there must be just one body, including the old location.
+        side = np.sign(travel)
+        anchor_y = anchor.y + anchor.vy * (img_t - anchor.last_t)
+        start = moved.y + moved.vy * (img_t - moved.last_t)
+        expected = start + travel
+        corridor = sorted(
+            (side * (d.xy[1] - anchor_y), d.shape_hint)
+            for d in dets
+            if -0.032 <= side * (d.xy[1] - anchor_y) <= 0.23
+        )
+        if len(corridor) > 2:
+            # A third detection can even satisfy the ordinary gate at
+            # the vacated location. Do not give it the moved body's ID.
+            self.perc.remove_track(moved.track_id)
+        if len(corridor) != 2:
+            return None
+        (near, first), (far, second) = corridor
+        if (
+            first != anchor.shape_hint
+            or second != moved.shape_hint
+            or abs(near) > 0.020
+            or far - near <= 0.085
+            or abs(far - side * (expected - anchor_y)) > 0.025
+        ):
+            return None
+        # Leave the tracker's ordinary 32 mm identity gate and one-to-one
+        # assignment intact. Only actual detections rebuild motion history.
+        moved.y += travel
+        return moved
+
     def _separate(self, tr, q_arm, tcp, rotation, grip_w, now):
         """Part a stable pair with one open finger, then remeasure both parcels."""
         p = self.params
@@ -221,53 +374,28 @@ class CTr01Policy:
         )
         if self.phase == "SEPARATE_ALIGN":
             partner = self._partner(tr) if tr is not None else None
-            if (
-                partner is None
-                or partner.track_id != self.partner_id
-                or tr.status == "skip"
-                or self._prefer_partner(tr, partner)
-                or self.phase_ticks > 30
-                or tr.separation_attempts >= 2
-            ):
+            plan = (
+                self._separation_plan(tr, partner, now)
+                if partner is not None and partner.track_id == self.partner_id
+                else None
+            )
+            if plan is None or self.phase_s > 3.0:
                 self._transition("WAIT")
                 return q_arm
-            mid = (tr.y + partner.y) / 2
-            side = 1 if partner.y > tr.y else -1
-            vy = (tr.vy + partner.vy) / 2
-            y = mid + side * p.finger_center_y + 0.12 * vy
-            end = y + side * p.separate_distance + 2.5 * vy
-            if (
-                max(abs(y), abs(end)) > 0.36
-                or any(abs(oy - mid) < half + 0.23 for oy, half in self.perc.obstacles)
-                or any(
-                    t.track_id not in (tr.track_id, partner.track_id)
-                    and abs(t.y - mid) < 0.23
-                    for t in self.perc.tracks
-                )
-            ):
-                self._transition("WAIT")
-                return q_arm
+            y, side, vy, distance = plan
             goal = np.array([BELT_X_CENTER, y, p.z_hover])
-            if (
-                grip_ready
-                and np.linalg.norm(tcp - goal) < 0.009
-                and tr.settled(now)
-                and partner.settled(now)
-                and abs(tr.vy - partner.vy) < 0.010
-            ):
+            if grip_ready and np.linalg.norm(tcp - goal) < 0.009:
                 self.sweep_y, self.sweep_direction = y, side
                 self.active_vy, self.sweep_start_t = vy, now
+                self.sweep_distance = distance
                 self.sweep_offset = 0.0
                 tr.separation_attempts += 1
                 partner.separation_attempts += 1
                 self._transition("SEPARATE_LOWER")
         else:
             elapsed = now - self.sweep_start_t
-            y = (
-                self.sweep_y
-                + elapsed * self.active_vy
-                + self.sweep_direction * self.sweep_offset
-            )
+            base_y = self.sweep_y + elapsed * self.active_vy
+            y = base_y + self.sweep_direction * self.sweep_offset
             if self.phase == "SEPARATE_LOWER" and tcp[2] > 0.09:
                 partner = self._partner(tr) if tr is not None else None
                 if (
@@ -275,6 +403,13 @@ class CTr01Policy:
                     or partner.track_id != self.partner_id
                     or not tr.settled(now)
                     or not partner.settled(now)
+                    or not self._sweep_clear(
+                        tr,
+                        partner,
+                        (tr.y + partner.y) / 2,
+                        self.active_vy,
+                        self.sweep_direction,
+                    )
                     or abs(
                         (tr.y + partner.y) / 2
                         + self.sweep_direction * p.finger_center_y
@@ -283,29 +418,61 @@ class CTr01Policy:
                     > 0.009
                 ):
                     self._transition("SEPARATE_RETREAT")
-            if not grip_ready or elapsed > 2.6 or abs(y) > 0.37:
+            # Allow contact late in the descent without spending the sweep's
+            # entire budget. The overall deadline still bounds blind motion.
+            stage_limit = 3.0 if self.phase == "SEPARATE_LOWER" else 2.6
+            if self.phase != "SEPARATE_RETREAT" and (
+                not grip_ready
+                or self.phase_s > stage_limit
+                or elapsed > _CONTACT_BUDGET_S
+                or abs(y) > 0.37
+            ):
                 self._transition("SEPARATE_RETREAT")
             if self.phase == "SEPARATE_RETREAT":
                 goal = np.array([BELT_X_CENTER, tcp[1], p.z_hover])
                 if tcp[2] >= p.z_hover - 0.015:
                     # Never infer a successful push. Demand a new position and
                     # velocity history even for the previously identified tube.
+                    self.search_y = tr.y if tr is not None else float(tcp[1])
+                    seam = base_y - self.sweep_direction * p.finger_center_y
+                    if tr is not None and self.sweep_direction * (tr.y - seam) > 0:
+                        self.search_y += self.sweep_direction * self.sweep_offset
                     for t in self.perc.tracks:
                         if t.track_id in (self.active_track_id, self.partner_id):
                             t.history.clear()
                     self._transition("WAIT")
             else:
                 goal = np.array([BELT_X_CENTER, y, p.separate_z])
-                if np.linalg.norm(tcp - goal) < 0.007:
+                # Loaded pads may ride up a tube by 12-15 mm. Require a
+                # centered hand at contact height, not free-space IK precision.
+                if (
+                    abs(tcp[0] - BELT_X_CENTER) < 0.012
+                    and p.separate_z - 0.007 <= tcp[2] <= p.separate_z + 0.018
+                    and abs(tcp[1] - y) < 0.016
+                ):
                     if self.phase == "SEPARATE_LOWER":
-                        self._transition("SEPARATE_SWEEP")
-                    elif self.sweep_offset >= p.separate_distance:
-                        self._transition("SEPARATE_RETREAT")
+                        if abs(tcp[1] - y) < 0.010:
+                            self._transition("SEPARATE_SWEEP")
                     else:
-                        delta = min(0.005, p.separate_distance - self.sweep_offset)
-                        self.sweep_offset += delta
-                        goal[1] += delta * self.sweep_direction
-        return step_toward_q(q_arm, solve_ik(q_arm, goal), p.max_dq_grasp)
+                        progress = self.sweep_direction * (tcp[1] - base_y)
+                        # Rate-limit in the belt frame and keep the command
+                        # within 12 mm of measured travel under load.
+                        self.sweep_offset = max(
+                            self.sweep_offset,
+                            min(
+                                self.sweep_distance,
+                                self.sweep_offset + p.sweep_speed_m_s * self.dt,
+                                progress + 0.012,
+                            ),
+                        )
+                        goal[1] = base_y + self.sweep_direction * self.sweep_offset
+                        if (
+                            self.sweep_offset >= self.sweep_distance
+                            and progress >= self.sweep_distance - 0.007
+                        ):
+                            self._remember_sweep(tr, progress)
+                            self._transition("SEPARATE_RETREAT")
+        return self._step(q_arm, solve_ik(q_arm, goal), p.max_dq_grasp)
 
     @staticmethod
     def _vote(
@@ -350,54 +517,69 @@ class CTr01Policy:
         pos = np.array([BELT_X_CENTER, y, 0.020]) - (0.155 if side else 0.19) * axis
         goal = solve_ik(q_arm, pos, axis, lateral, iters=24)
         aligned = np.linalg.norm(tcp - pos) < 0.022 and rotation[:, 2] @ axis > 0.995
+        # Current alignment says nothing about a queued wrist image. Wait
+        # for a distinct exposure taken after the measured pose arrived.
+        if not aligned:
+            self.hover_ready_t = None
+            self.view_frames = 0
+        elif self.hover_ready_t is None:
+            self.hover_ready_t = self.last_state_t
+        strong_target = False
+        if (
+            aligned
+            and fresh
+            and self.last_image_t >= self.hover_ready_t
+            and (partner is not None or self._clear_to_grasp(tr, self.last_state_t))
+        ):
+            self.view_frames += 1
+            if partner is None:
+                self.last_reading = self.perc.read_wrist_top_digit(
+                    wrist_rgb, aligned=True
+                )
+                self._record_wrist(tr, self.last_reading)
+                digit, score, margin = self.last_reading
+                strong_target = (
+                    digit is not None
+                    and digit == self.target_num
+                    and score >= 0.80
+                    and margin >= 0.18
+                    and len(tr.digit_votes) == 1
+                )
+        viewed = (
+            self.view_frames >= 2
+            and self.last_image_t - self.hover_ready_t >= 0.20 - 1e-8
+        )
         if tr.status == "skip" or (
             partner is not None and self._prefer_partner(tr, partner)
         ):
             self._transition("WAIT")
         elif partner is not None:
-            if aligned and fresh:
-                self.view_frames += 1
-            if tr.status == "target" or self.view_frames >= 5:
+            if self._separation_plan(tr, partner, self.last_state_t) is None:
+                self._transition("WAIT")
+            elif tr.status == "target" or viewed:
                 self.partner_id = partner.track_id
                 self._transition("SEPARATE_ALIGN")
-            elif self.phase_ticks >= 28:
+            elif self.phase_s >= 2.8:
                 self._transition("WAIT")
-        elif tr.status == "target":
-            self.active_is_known_target = True
-            self.active_needs_inspect = False
+        elif tr.status == "target" or strong_target:
+            # A clear single exposure can save the intercept. It cannot
+            # authorize delivery without a second vote or held inspection.
+            self.active_is_known_target = tr.status == "target"
+            self.active_needs_inspect = not self.active_is_known_target
             self._transition("APPROACH")
-        elif aligned and fresh and self._clear_to_grasp(tr, tr.last_t):
-            self.view_frames += 1
-            reading = self.perc.read_wrist_top_digit(wrist_rgb, aligned=True)
-            self.last_reading = reading
-            self._record_wrist(tr, reading)
-            if tr.status in ("target", "skip"):
-                if tr.status == "target":
-                    self.active_is_known_target = True
-                    self.active_needs_inspect = False
-                    self._transition("APPROACH")
-                else:
-                    self._transition("WAIT")
-                return step_toward_q(q_arm, goal, self.params.max_dq_fast)
-
-        if (
-            partner is None
-            and self.phase == "HOVER_CHECK"
-            and (self.view_frames >= 5 or self.phase_ticks >= 28)
-        ):
+        elif viewed or self.phase_s >= 2.8:
             if self.remaining_views and y < 0.24:
                 self.view_side = self.remaining_views.pop(0)
-                self.view_frames = 0
                 self._transition("HOVER_CHECK")
             elif tr.status == "unread":
-                # One top-side retry after a return exposes new ink. Do not loop
-                # through another blind lift of the same object.
+                # One wrist retry for an unread return, even when the main
+                # camera cannot see a tube's curved sticker. No blind lift.
                 tr.status = "inspected_skip"
                 self._transition("WAIT")
             else:
                 self.active_needs_inspect = True
                 self._transition("APPROACH")
-        return step_toward_q(q_arm, goal, self.params.max_dq_fast)
+        return self._step(q_arm, goal, self.params.max_dq_fast)
 
     def _return_clear(self, y: float, horizon: float) -> bool:
         if any(
@@ -424,15 +606,18 @@ class CTr01Policy:
             next_pose = Q_INSPECT_HIGH
         elif tube:
             # A primary and a frontal view for every tube, then both flanks
-            # when there was no read or the two poses disagreed.
-            if (
-                self.inspect_pose is Q_INSPECT_HIGH
-                and len(set(self.pose_verdicts)) != 1
+            # if the only verdict is a weak match repeated at one pose.
+            votes = {
+                d: 2.0 * self.pose_verdicts.count(d)
+                for d in self.pose_verdicts
+                if d in self.strong_held_digits or self.pose_verdicts.count(d) >= 2
+            }
+            if self.inspect_pose is Q_INSPECT_HIGH and (
+                not votes or len(set(self.pose_verdicts)) != 1
             ):
                 next_pose = _TUBE_SIDES[0]
             elif self.inspect_pose is _TUBE_SIDES[0]:
                 next_pose = _TUBE_SIDES[1]
-            votes = {d: 2.0 * self.pose_verdicts.count(d) for d in self.pose_verdicts}
             self.inspect_votes = votes
         if next_pose is not None:
             self.inspect_pose = next_pose
@@ -465,8 +650,52 @@ class CTr01Policy:
         return None
 
     def _transition(self, new_phase: str) -> None:
+        if new_phase == "WAIT":
+            self.wait_goal = None
+            self.sweep_intercept = False
+            self.active_track_id = self.partner_id = None
+            if self.phase != "SEPARATE_RETREAT":
+                self.search_y = None
+        if new_phase == "WAIT" and self.phase in ("SEPARATE_RETREAT", "RETURN_RETREAT"):
+            # Even a recent image can show the fingers in the belt corridor.
+            self.reacquire_t = self.last_state_t
         self.phase = new_phase
         self.phase_ticks = 0
+        self.phase_start_t = self.last_state_t or 0.0
+        if new_phase == "HOVER_CHECK":
+            self.hover_ready_t = None
+            self.view_frames = 0
+        if new_phase == "BASKET_LOWER":
+            self.drop_ready_t = None
+
+    def _watch_belt(self, now):
+        """Keep the wrist near a closing pair or a recently swept parcel."""
+        if self.search_y is not None and now - self.reacquire_t <= 2.0:
+            # A search position only. A displaced parcel may have a new ID.
+            # Never copy a verdict to it or descend from this prediction.
+            return self.search_y + self.active_vy * (now - self.reacquire_t)
+        tubes = [
+            t
+            for t in self.perc.tracks
+            if t.shape_hint == "tube"
+            and not t.missed_frames
+            and t.age(now) <= _MAX_FRAME_AGE
+        ]
+        if len(tubes) == 2:
+            a, b = sorted(tubes, key=lambda t: t.y)
+            if 0.042 <= b.y - a.y <= 0.18 and (
+                a.vy - b.vy > 0.010 or not a.settled(now) or not b.settled(now)
+            ):
+                return (a.y + b.y) / 2
+        return None
+
+    def _tube_at_drop_pose(self, tcp, rotation):
+        return (
+            np.linalg.norm(tcp[:2] - BASKET_XY) <= 0.005
+            and abs(tcp[2] - (self.params.z_basket_drop - _TUBE_DROP_INSET)) <= 0.007
+            and rotation[:, 1] @ _DIAG_Y >= 0.998
+            and rotation[2, 2] <= -0.998
+        )
 
     def __call__(self, obs: dict) -> dict:
         with self.lock:
@@ -489,18 +718,35 @@ class CTr01Policy:
                 self.key = key
                 self.target_num = parse_target_number(str(obs.get("prompt", "")))
 
-            self.call_count += 1
-            now = float(obs.get("state_sim_time_s") or 0.0)
             stamp = obs.get("image_sim_time_s")
+            state_stamp = obs.get("state_sim_time_s")
+            if state_stamp is None:
+                state_stamp = obs.get("sim_time_s")
+            now = float(state_stamp if state_stamp is not None else stamp or 0.0)
+            if not np.isfinite(now):
+                raise ValueError("Invalid simulation time")
+            if self.last_state_t is None:
+                self.phase_start_t = now
+            elif now <= self.last_state_t:
+                # A retry must not advance a phase or integrate the belt twice.
+                return dict(
+                    ids,
+                    actions=[self.last_action.copy()],
+                    model_inference_s=time.perf_counter() - t0,
+                )
+            else:
+                self.dt = now - self.last_state_t
+            self.call_count += 1
+            # Trace this callback's OCR, never a cached read from an old pose.
+            self.last_reading = (None, 0.0, 0.0)
             img_t = now if stamp is None else float(stamp)
-            fresh = self.last_image_t is None or img_t > self.last_image_t
+            fresh = (
+                img_t >= self.reacquire_t
+                and 0 <= now - img_t <= _MAX_FRAME_AGE
+                and (self.last_image_t is None or img_t > self.last_image_t)
+            )
             if fresh:
                 self.last_image_t = img_t
-            dt = (
-                0.05
-                if self.last_state_t is None
-                else float(np.clip(now - self.last_state_t, 0.01, 0.20))
-            )
             self.last_state_t = now
             main_rgb = np.asarray(obs["main_rgb"], dtype=np.uint8)
             wrist_rgb = np.asarray(obs.get("wrist_rgb", main_rgb), dtype=np.uint8)
@@ -521,9 +767,26 @@ class CTr01Policy:
                 self.phase in ("DESCEND", "SEPARATE_LOWER", "RETURN_PLACE")
                 and tcp[2] > 0.09
             )
+            reacquired = None
             if visible and fresh:
                 dets = self.perc.detect_belt(main_rgb)
                 occ_y = float(tcp[1]) if tcp[2] < 0.09 and tcp[0] > 0.50 else None
+                if (
+                    self.phase == "RETURN_PLACE"
+                    and grip_w >= self.params.grasp_width_min_m
+                ):
+                    # The held front face crosses the top of the grazing ROI
+                    # before the hand occludes the belt. Mask only its shallow
+                    # projection. Full-height arrivals and old tracks still block.
+                    h, w = main_rgb.shape[:2]
+                    _, bottom, _ = project_base_to_uv(tcp + [0.10, 0, -0.04], w, h)
+                    dets = [
+                        d
+                        for d in dets
+                        if abs(d.xy[1] - tcp[1]) > 0.065 or d.bbox[3] > bottom + 3
+                    ]
+                if self.swept_pair is not None and self.phase == "WAIT":
+                    reacquired = self._match_sweep(dets, img_t)
                 self.perc.update_tracks(dets, img_t, self.target_num, exclude_y=occ_y)
             self.perc.propagate(now)
             if fresh and self.phase in (
@@ -544,15 +807,27 @@ class CTr01Policy:
             self.phase_ticks += 1
 
             if self.phase == "WAIT":
-                q_wait = solve_ik(
-                    q_arm,
-                    np.array([0.48, 0.0, 0.30]),
-                    (0.0, 0.0, -1.0),
-                    (0.0, -1.0, 0.0),
-                )
-                q_cmd = step_toward_q(q_arm, q_wait, p.max_dq_fast)
-                grip_cmd = 0.08
                 cand = self._pick_candidate(now)
+                if (
+                    reacquired is not None
+                    and reacquired.status == "target"
+                    and reacquired.age(now) <= _MAX_FRAME_AGE
+                    and self._in_window(reacquired.y, reacquired.vy)
+                ):
+                    # Stage the open hand at hover during remeasurement.
+                    # DESCEND still needs a complete fresh motion history.
+                    cand = reacquired
+                    self.sweep_intercept = True
+                watch_y = self._watch_belt(now)
+                if watch_y is not None and abs(watch_y) <= 0.36:
+                    z = _SWEEP_HOVER_Z if self.sweep_intercept else 0.21
+                    goal = solve_ik(q_arm, [BELT_X_CENTER, watch_y, z])
+                    q_cmd = self._step(q_arm, goal, p.max_dq_fast)
+                elif cand is None:
+                    # Solve the stationary standby pose once per visit.
+                    if self.wait_goal is None:
+                        self.wait_goal = solve_ik(q_arm, [0.48, 0.0, 0.30])
+                    q_cmd = self._step(q_arm, self.wait_goal, p.max_dq_fast)
                 if cand is not None:
                     self.active_track_id = cand.track_id
                     self.active_shape = cand.shape_hint
@@ -561,7 +836,6 @@ class CTr01Policy:
                     self.active_vy = cand.vy
                     self.grasp_xy = np.array([cand.x, cand.y], dtype=np.float64)
                     self.view_side = self.view_frames = 0
-                    self.last_reading = (None, 0.0, 0.0)
                     self.inspect_votes.clear()
                     tube = cand.shape_hint == "tube"
                     side = 1 if cand.y >= 0 else -1
@@ -586,6 +860,25 @@ class CTr01Policy:
 
             elif self.phase == "APPROACH":
                 if (
+                    tr is not None
+                    and self.active_needs_inspect
+                    and self.phase_ticks == 1
+                    and fresh
+                    and self.view_side == 0
+                    and self.target_num in tr.digit_votes
+                    and np.linalg.norm(tcp - [BELT_X_CENTER, tr.y + tr.vy * 0.12, 0.21])
+                    < 0.022
+                    and rotation[2, 2] < -0.995
+                    and self._clear_to_grasp(tr, now)
+                ):
+                    # The first approach exposure may still be at the wrist
+                    # reading pose. Never count a persisted last_reading.
+                    self._record_wrist(
+                        tr, self.perc.read_wrist_top_digit(wrist_rgb, aligned=True)
+                    )
+                    self.active_is_known_target = tr.status == "target"
+                    self.active_needs_inspect = not self.active_is_known_target
+                if (
                     tr is None
                     or not -0.38 <= tr.y <= 0.37
                     or tr.age(now) > 0.35
@@ -595,13 +888,19 @@ class CTr01Policy:
                     self._transition("WAIT")
                 else:
                     self.active_vy = tr.vy
+                    # Stay above the 90 mm visibility cutoff during the
+                    # short post-sweep window instead of climbing to read.
+                    hover_z = _SWEEP_HOVER_Z if self.sweep_intercept else p.z_hover
                     q_probe = solve_ik(
                         q_arm,
-                        np.array(
-                            [BELT_X_CENTER, np.clip(tr.y, -0.38, 0.38), p.z_hover]
-                        ),
+                        np.array([BELT_X_CENTER, np.clip(tr.y, -0.38, 0.38), hover_z]),
                     )
-                    t_move = estimate_travel_time(q_arm, q_probe, p.max_dq_fast * 0.5)
+                    t_move = estimate_travel_time(
+                        q_arm,
+                        q_probe,
+                        p.max_dq_fast * 0.5,
+                        max(_PERIOD, min(self.dt, 0.15)),
+                    )
                     y_aim = float(
                         np.clip(
                             tr.y + tr.vy * (t_move + 0.12),
@@ -610,13 +909,9 @@ class CTr01Policy:
                         )
                     )
                     self.grasp_xy = np.array([BELT_X_CENTER, y_aim], dtype=np.float64)
-                    q_goal = solve_ik(
-                        q_arm, np.array([BELT_X_CENTER, y_aim, p.z_hover])
-                    )
-                    q_cmd = step_toward_q(q_arm, q_goal, p.max_dq_fast)
-                    grip_cmd = 0.08
+                    limit = p.max_dq_fast
                     xy_err = float(np.linalg.norm(tcp[:2] - self.grasp_xy))
-                    z_err = abs(float(tcp[2]) - p.z_hover)
+                    z_err = abs(float(tcp[2]) - hover_z)
                     if (
                         xy_err < 0.020
                         and z_err < 0.025
@@ -626,8 +921,15 @@ class CTr01Policy:
                         and self._clear_to_grasp(tr, now)
                     ):
                         self._transition("DESCEND")
-                    elif self.phase_ticks >= 35:
+                        if self.sweep_intercept:
+                            # Start down on this callback, leaving the belt
+                            # visible for one more measurement above 90 mm.
+                            hover_z = 0.095
+                            limit = p.max_dq_grasp
+                    elif self.phase_s >= 3.5:
                         self._transition("WAIT")
+                    q_goal = solve_ik(q_arm, [BELT_X_CENTER, y_aim, hover_z])
+                    q_cmd = self._step(q_arm, q_goal, limit)
 
             elif self.phase == "DESCEND":
                 if (
@@ -646,7 +948,12 @@ class CTr01Policy:
                             [BELT_X_CENTER, np.clip(y_now, -0.38, 0.38), p.z_grasp]
                         ),
                     )
-                    t_desc = estimate_travel_time(q_arm, q_probe, p.max_dq_grasp * 0.5)
+                    t_desc = estimate_travel_time(
+                        q_arm,
+                        q_probe,
+                        p.max_dq_grasp * 0.5,
+                        max(_PERIOD, min(self.dt, 0.15)),
+                    )
                     y_aim = float(
                         np.clip(
                             y_now + self.active_vy * (t_desc + p.extra_lead_s),
@@ -658,7 +965,7 @@ class CTr01Policy:
                     q_goal = solve_ik(
                         q_arm, np.array([BELT_X_CENTER, y_aim, p.z_grasp])
                     )
-                    q_cmd = step_toward_q(q_arm, q_goal, p.max_dq_grasp)
+                    q_cmd = self._step(q_arm, q_goal, p.max_dq_grasp)
                     grip_cmd = 0.08
                     err = float(
                         np.linalg.norm(
@@ -667,29 +974,38 @@ class CTr01Policy:
                     )
                     if err < 0.016 and abs(tcp[1] - y_aim) < 0.012:
                         self._transition("CLOSE")
-                    elif self.phase_ticks >= 70:
+                        if self.sweep_intercept:
+                            # Rebound can consume the finger clearance in a
+                            # single callback. The measured pose is ready now.
+                            grip_cmd = 0.0
+                    elif self.phase_s >= 5.0:
                         self._transition("WAIT")
 
             elif self.phase == "CLOSE":
-                if self.phase_ticks <= 6 and grip_w > 0.070:
+                if self.phase_s <= 0.30 and grip_w > 0.070:
                     self.grasp_xy[1] = float(
-                        np.clip(self.grasp_xy[1] + self.active_vy * dt, -0.38, 0.38)
+                        np.clip(
+                            self.grasp_xy[1] + self.active_vy * self.dt, -0.38, 0.38
+                        )
                     )
                 q_goal = solve_ik(
                     q_arm, np.array([self.grasp_xy[0], self.grasp_xy[1], p.z_grasp])
                 )
-                q_cmd = step_toward_q(q_arm, q_goal, p.max_dq_grasp)
+                q_cmd = self._step(q_arm, q_goal, p.max_dq_grasp)
                 grip_cmd = 0.0
-                if self.phase_ticks >= p.close_ticks:
+                if self.phase_s + 1e-8 >= p.close_ticks * _PERIOD and grip_w < 0.070:
                     self._transition("LIFT")
+                elif self.phase_s > 2.0 and grip_w >= 0.070:
+                    self.perc.remove_track(self.active_track_id)
+                    self._transition("WAIT")
 
             elif self.phase == "LIFT":
                 grip_cmd = 0.0
                 q_goal = solve_ik(
                     q_arm, np.array([self.grasp_xy[0], self.grasp_xy[1], p.z_lift])
                 )
-                q_cmd = step_toward_q(q_arm, q_goal, p.max_dq_carry)
-                if tcp[2] >= p.z_lift - 0.025 or self.phase_ticks >= 32:
+                q_cmd = self._step(q_arm, q_goal, p.max_dq_carry)
+                if tcp[2] >= p.z_lift - 0.025:
                     # A failed intercept also invalidates the prediction. Require
                     # a new observation history before attempting it again.
                     self.perc.remove_track(self.active_track_id)
@@ -701,11 +1017,12 @@ class CTr01Policy:
                         self.inspect_pose = Q_INSPECT
                         self.inspect_votes.clear()
                         self.pose_verdicts.clear()
+                        self.strong_held_digits.clear()
                         self._transition("INSPECT_MOVE")
 
             elif self.phase == "INSPECT_MOVE":
                 grip_cmd = 0.0
-                q_cmd = step_toward_q(q_arm, self.inspect_pose, p.max_dq_carry)
+                q_cmd = self._step(q_arm, self.inspect_pose, p.max_dq_carry)
                 if grip_w < p.grasp_width_min_m:
                     self._transition("WAIT")
                 elif np.max(np.abs(q_arm - self.inspect_pose)) < 0.06:
@@ -713,13 +1030,13 @@ class CTr01Policy:
                     self.view_frames = 0
                     self.inspect_ready_t = now
                     self._transition("INSPECT_READ")
-                elif self.phase_ticks >= 45:
+                elif self.phase_s >= 4.5:
                     self.inspect_votes.clear()
                     self._finish_view(now)
 
             elif self.phase == "INSPECT_READ":
                 grip_cmd = 0.0
-                q_cmd = step_toward_q(q_arm, self.inspect_pose, 0.03)
+                q_cmd = self._step(q_arm, self.inspect_pose, 0.03)
                 if (
                     fresh
                     and img_t >= self.inspect_ready_t
@@ -733,19 +1050,26 @@ class CTr01Policy:
                         main_rgb, face, tube=self.active_shape == "tube"
                     )
                     self._vote(self.inspect_votes, self.last_reading)
+                    d, score, margin = self.last_reading
+                    if d is not None and score >= 0.70 and margin >= 0.12:
+                        self.strong_held_digits.add(d)
                 digit = self._verdict(self.inspect_votes)
                 if grip_w < p.grasp_width_min_m:
                     self._transition("WAIT")
                 elif (
-                    self.phase_ticks >= p.inspect_ticks
-                    or (digit is not None and self.view_frames >= 5)
-                    or (not self.inspect_votes and self.view_frames >= 7)
+                    self.phase_s + 1e-8 >= p.inspect_ticks * _PERIOD
+                    or (digit is not None and self.phase_s >= 0.25)
+                    or (
+                        not self.inspect_votes
+                        and self.view_frames >= 2
+                        and self.phase_s >= 0.35
+                    )
                 ):
                     self._finish_view(now)
 
             elif self.phase == "INSPECT_CENTER":
                 grip_cmd = 0.0
-                q_cmd = step_toward_q(q_arm, Q_INSPECT_HIGH, p.max_dq_carry)
+                q_cmd = self._step(q_arm, Q_INSPECT_HIGH, p.max_dq_carry)
                 if grip_w < p.grasp_width_min_m:
                     self._transition("WAIT")
                 elif np.max(np.abs(q_arm - Q_INSPECT_HIGH)) < 0.06:
@@ -754,7 +1078,7 @@ class CTr01Policy:
             elif self.phase == "RETURN_RAISE":
                 grip_cmd = 0.0
                 goal = np.array([BELT_X_CENTER, tcp[1], p.z_hover + 0.04])
-                q_cmd = step_toward_q(q_arm, solve_ik(q_arm, goal), p.max_dq_carry)
+                q_cmd = self._step(q_arm, solve_ik(q_arm, goal), p.max_dq_carry)
                 if grip_w < p.grasp_width_min_m:
                     self._transition("WAIT")
                 elif tcp[2] > p.z_hover:
@@ -773,13 +1097,11 @@ class CTr01Policy:
                         goal = np.array(
                             [BELT_X_CENTER, self.return_y, p.z_hover + 0.04]
                         )
-                        q_cmd = step_toward_q(
-                            q_arm, solve_ik(q_arm, goal), p.max_dq_carry
-                        )
+                        q_cmd = self._step(q_arm, solve_ik(q_arm, goal), p.max_dq_carry)
                         if (
                             np.linalg.norm(tcp - goal) < 0.025
                             and rotation[2, 2] < -0.99
-                            and now - self.last_image_t <= 0.35
+                            and self.perc.belt_recent(now, _MAX_FRAME_AGE)
                         ):
                             self._transition("RETURN_PLACE")
 
@@ -788,11 +1110,13 @@ class CTr01Policy:
                 q_goal = solve_ik(
                     q_arm, np.array([BELT_X_CENTER, self.return_y, p.z_return_place])
                 )
-                q_cmd = step_toward_q(q_arm, q_goal, p.max_dq_grasp)
+                q_cmd = self._step(q_arm, q_goal, p.max_dq_grasp)
                 if grip_w < p.grasp_width_min_m:
                     self._transition("WAIT")
                 elif (
-                    not self._return_clear(self.return_y, 1.5) or self.phase_ticks >= 32
+                    not self._return_clear(self.return_y, 1.5)
+                    or self.phase_s >= 3.2
+                    or (visible and not self.perc.belt_recent(now, _MAX_FRAME_AGE))
                 ):
                     self.return_y = None
                     self._transition("RETURN_RAISE")
@@ -809,9 +1133,9 @@ class CTr01Policy:
             elif self.phase == "RETURN_OPEN":
                 grip_cmd = 0.08
                 q_cmd = q_arm.copy()
-                if self.phase_ticks >= p.open_ticks:
+                if grip_w >= 0.075 and self.phase_s + 1e-8 >= p.open_ticks * _PERIOD:
                     self.perc.register_returned_parcel(
-                        self.return_y,
+                        float(tcp[1]),
                         now,
                         confirmed=self._verdict(self.inspect_votes) is not None,
                         shape=self.active_shape,
@@ -823,56 +1147,95 @@ class CTr01Policy:
                 q_goal = solve_ik(
                     q_arm, np.array([BELT_X_CENTER, self.return_y, p.z_hover + 0.08])
                 )
-                q_cmd = step_toward_q(q_arm, q_goal, p.max_dq_fast)
-                if tcp[2] >= p.z_hover + 0.05 or self.phase_ticks >= 25:
+                q_cmd = self._step(q_arm, q_goal, p.max_dq_fast)
+                if tcp[2] >= p.z_hover + 0.05:
                     self._transition("WAIT")
 
             elif self.phase in ("BASKET_HOVER", "BASKET_LOWER"):
                 lowering = self.phase == "BASKET_LOWER"
-                goal = np.r_[
-                    BASKET_XY, p.z_basket_drop if lowering else p.z_basket_hover
-                ]
+                tube = self.active_shape == "tube"
+                # A long joint-space move bows out sideways at rim height.
+                # Follow a short vertical segment and seat tubes 10 mm deeper.
+                drop_z = p.z_basket_drop - (_TUBE_DROP_INSET if tube else 0.0)
+                z = drop_z if lowering else p.z_basket_hover
+                if lowering and tube:
+                    z = max(z, tcp[2] - 0.040)
+                goal = np.r_[BASKET_XY, z]
                 q_goal = solve_ik(q_arm, goal, target_y=_DIAG_Y)
                 speed = p.max_dq_grasp if lowering else p.max_dq_carry
-                q_cmd = step_toward_q(q_arm, q_goal, speed)
+                q_cmd = self._step(q_arm, q_goal, speed)
                 grip_cmd = 0.0
-                # Crossing a tick budget cannot establish that the basket is below us.
+                # A deadline cannot establish that the basket is below us.
                 aligned = rotation[:, 1] @ _DIAG_Y > 0.98 and rotation[2, 2] < -0.98
                 if grip_w < p.grasp_width_min_m:
                     self._transition("WAIT")
+                elif lowering and tube:
+                    if not self._tube_at_drop_pose(tcp, rotation):
+                        self.drop_ready_t = None
+                    elif self.drop_ready_t is None:
+                        self.drop_ready_t = now
+                    if (
+                        self.drop_ready_t is not None
+                        and now - self.drop_ready_t >= 0.15 - 1e-8
+                    ):
+                        self._transition("BASKET_RELEASE")
+                    # Allow for the shorter vertical steps at slower callback
+                    # rates. A stalled descent still has to retry from above.
+                    elif self.phase_s >= 6.0:
+                        self._transition("BASKET_HOVER")
                 elif aligned and np.linalg.norm(tcp - goal) < (
                     0.018 if lowering else 0.022
                 ):
                     self._transition("BASKET_RELEASE" if lowering else "BASKET_LOWER")
-                elif lowering and self.phase_ticks >= 42:
+                elif lowering and self.phase_s >= 4.2:
                     self._transition("BASKET_HOVER")
 
             elif self.phase == "BASKET_RELEASE":
                 grip_cmd = 0.08
                 q_cmd = q_arm.copy()
-                if self.phase_ticks >= p.open_ticks:
+                # The first open command is one callback after the decision.
+                # Recheck while still holding, never re-close during opening.
+                if (
+                    self.active_shape == "tube"
+                    and self.phase_ticks == 1
+                    and not self._tube_at_drop_pose(tcp, rotation)
+                ):
+                    grip_cmd = 0.0
+                    self._transition("BASKET_LOWER")
+                elif grip_w >= 0.075 and self.phase_s + 1e-8 >= p.open_ticks * _PERIOD:
                     self._transition("BASKET_RETREAT")
 
             elif self.phase == "BASKET_RETREAT":
                 grip_cmd = 0.08
+                z = p.z_basket_hover + 0.04
+                if self.active_shape == "tube" and tcp[2] < p.z_hover:
+                    z = min(z, tcp[2] + 0.040)
                 q_goal = solve_ik(
                     q_arm,
-                    np.array([BASKET_XY[0], BASKET_XY[1], p.z_basket_hover + 0.04]),
+                    np.r_[BASKET_XY, z],
                     (0.0, 0.0, -1.0),
                     _DIAG_Y,
                 )
-                q_cmd = step_toward_q(q_arm, q_goal, p.max_dq_fast)
-                if tcp[2] >= p.z_basket_hover or self.phase_ticks >= 28:
+                q_cmd = self._step(q_arm, q_goal, p.max_dq_fast)
+                if tcp[2] >= p.z_basket_hover:
                     self._transition("DONE")
 
             else:  # DONE
                 grip_cmd = 0.08
-                q_cmd = step_toward_q(q_arm, Q_INIT, p.max_dq_fast)
+                q_cmd = self._step(q_arm, Q_INIT, p.max_dq_fast)
 
             self.last_trace = {
                 "call": self.call_count,
                 "t": round(now, 3),
-                "version": "v2",
+                "version": "v5",
+                "dt_s": round(self.dt, 4),
+                "phase_s": round(self.phase_s, 4),
+                "image_age_s": round(now - img_t, 4) if np.isfinite(img_t) else None,
+                "fresh": fresh,
+                "sweep_offset_m": round(self.sweep_offset, 4),
+                "sweep_goal_m": round(self.sweep_distance, 4),
+                "partner_id": self.partner_id,
+                "sweep_intercept": self.sweep_intercept,
                 "phase": self.phase,
                 "target_num": self.target_num,
                 "active_id": self.active_track_id,
@@ -902,6 +1265,7 @@ class CTr01Policy:
                 ],
             }
             action = np.r_[q_cmd, grip_cmd].tolist()
+            self.last_action = action.copy()
             return dict(
                 ids,
                 actions=[action],

@@ -1,0 +1,39 @@
+{
+  "version": "v2",
+  "controller_params": {
+    "max_dq_fast": 0.24,
+    "max_dq_carry": 0.16,
+    "max_dq_grasp": 0.14,
+    "z_hover": 0.135,
+    "z_grasp": 0.01,
+    "z_lift": 0.235,
+    "z_basket_hover": 0.24,
+    "z_basket_drop": 0.02,
+    "z_return_place": 0.024,
+    "close_ticks": 12,
+    "open_ticks": 10,
+    "inspect_ticks": 16,
+    "extra_lead_s": 0.15,
+    "grasp_width_min_m": 0.014,
+    "grasp_zone_lo_y": -0.34,
+    "grasp_zone_hi_y": 0.36,
+    "return_preferred_y": 0.22,
+    "finger_center_y": 0.047,
+    "separate_z": 0.027,
+    "separate_distance": 0.05
+  },
+  "source_sha256": {
+    "__init__.py": "8cb411d88aa5cc2e96346a924116bf17883a4ab03180273047a6228fbde5aead",
+    "__main__.py": "a53452b5e9fd7db92a4cb2284af63c4ae7801a8752974702dc033c79459479b1",
+    "controller.py": "a09c9c3f7690451e086be31287c81cd0d0c9867a41a4685f2ab907b47cf389e5",
+    "kinematics.py": "b5887ab9c6e8308ce76f9f5774ac93fd870401ceb84ff5db573ce759bf94a00d",
+    "perception.py": "6fe0846fe27f02cee089e4198b26206b12456754f92a45e45d5fec008562c46c",
+    "spec.py": "2f1d2e5f2789daf13ea161c07bf0c91d45a2125f41100c43ef0ef9807ce52884"
+  },
+  "other_sha256": {
+    "franka_rsi/rsi/v12_ruabench_live/REPLAY.md": "e7ff806a5729333d0f395372d8ec39d426aab520d8a584ec20b4a40ac694a7b0",
+    "franka_rsi/rsi/v12_ruabench_live/v0_snapshot.json": "3efccfbc8438a9d8f2be5caa80d3d522f08dec62320ab2fd03088e4d2ba66cec",
+    "franka_rsi/rsi/v12_ruabench_live/v1_snapshot.json": "1e4aeb34dc134d4e300f32a5e832f9ac0dea1683ff68b30134cea52177741d66",
+    "tests/test_v12_ruabench_live.py": "102a1d7508816b187e21d6bca4cb91b6c967fd0512b429324777544ada59b6fe"
+  }
+}

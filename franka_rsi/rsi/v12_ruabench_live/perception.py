@@ -195,6 +195,7 @@ class DigitClassifier:
         prefer_center: bool = True,
         shadow: bool = False,
         curved: bool = False,
+        seam: bool = False,
     ) -> tuple[int | None, float, float]:
         """Use local contrast and a neutral surround to reject edges and barcodes."""
         patch = img_rgb[y0:y1, x0:x1, :3]
@@ -210,7 +211,7 @@ class DigitClassifier:
         if shadow or curved:
             # Estimate paper exposure near the projected face, away from the fingers.
             core = gray[ph // 4 : ph - ph // 4, pw // 4 : pw - pw // 4]
-            cutoff = np.clip(0.5 * np.percentile(core, 85), 38, 110)
+            cutoff = np.clip(0.5 * np.percentile(core, 85), 38, 80 if seam else 110)
         lbl, _ = label(gray < cutoff, structure=np.ones((3, 3)))
         for i, (sy, sx) in enumerate(find_objects(lbl), 1):
             bh, bw = sy.stop - sy.start, sx.stop - sx.start
@@ -281,13 +282,20 @@ class TrackedParcel:
     def age(self, now: float) -> float:
         return now - self.history[-1][0] if self.history else float("inf")
 
-    def settled(self, now: float) -> bool:
+    def settled(self, now: float, *, fitted: bool = False) -> bool:
         """Require sustained, predictable motion before committing to a grasp."""
         if self.missed_frames or self.age(now) > 0.35 or len(self.history) < 5:
             return False
         t, y = self.history[-1]
-        if t - self.history[0][0] < 0.45 or abs(self.vy) > 0.040:
+        if t - self.history[0][0] < 0.45 - 1e-8 or abs(self.vy) > 0.040:
             return False
+        if fitted:
+            # The velocity is a least-squares fit. Its intercept at t is the
+            # mean projected position. Using the last noisy pixel as the
+            # intercept instead can double the residual during revalidation.
+            y = sum(pos + self.vy * (t - stamp) for stamp, pos in self.history) / len(
+                self.history
+            )
         return all(
             abs(pos + self.vy * (t - stamp) - y) < 0.007 for stamp, pos in self.history
         )
@@ -348,54 +356,104 @@ class BeltPerception:
         return mask
 
     @staticmethod
-    def _split_tubes(mask, red, x0, y0, width, height) -> list[BeltDetection]:
-        """Require two tube-sized lobes and a longitudinal valley between them."""
-        # Follow the row edges rather than a vertical cut through a slanted pair.
+    def _split_bodies(mask, raw, chroma, warm, x0, y0, width, height):
+        """Recover distinct bodies joined by dilation, including mixed groups."""
+        # A carton beside a tube can have tube-like *mean* color. Use each
+        # undilated body's own material and center, never the merged centroid.
+        ids, _ = label(mask & raw)
+        bodies = []
+        for i, (sy, sx) in enumerate(find_objects(ids), 1):
+            body = ids[sy, sx] == i
+            material = body & warm[sy, sx]
+            if material.sum() < 120 or body.shape[0] < 0.05 * height:
+                continue
+            if not 0.03 * height <= np.median(body.sum(axis=1)) <= 0.085 * height:
+                return []
+            ys, xs = np.where(body)
+            center = unproject_uv_to_plane(
+                x0 + sx.start + xs.mean(),
+                y0 + sy.start + ys.mean(),
+                PARCEL_Z_MID,
+                width,
+                height,
+            )
+            if center is None:
+                return []
+            tube = chroma[sy, sx][material].mean() > 58
+            bodies.append(
+                BeltDetection(
+                    xy=np.array([BELT_X_CENTER, center[1]]),
+                    area=len(xs),
+                    shape_hint="tube" if tube else "carton",
+                    has_top_label=False,
+                    bbox=(x0 + sx.start, y0 + sy.start, x0 + sx.stop, y0 + sy.stop),
+                )
+            )
+        bodies.sort(key=lambda d: d.xy[1])
+        if len(bodies) not in (2, 3) or sum(d.area for d in bodies) < 0.9 * raw.sum():
+            return []
+        if any(
+            not 0.042 <= b.xy[1] - a.xy[1] <= 0.085 for a, b in zip(bodies, bodies[1:])
+        ):
+            return []
+        return bodies
+
+    @staticmethod
+    def _split_contact(mask, red, chroma, warm, x0, y0, width, height):
+        """Find persistent dark seams in a single connected pair or triple."""
         left = mask.argmax(axis=1)
         right = mask.shape[1] - 1 - mask[:, ::-1].argmax(axis=1)
         span = right - left + 1
-        rows = np.flatnonzero((span >= 0.084 * height) & (span <= 0.135 * height))
+        size = int(np.median(span))
+        if not 0.084 * height <= size <= 0.19 * height:
+            return []
+        rows = np.flatnonzero(abs(span - size) <= 0.15 * size)
         if len(rows) < 0.04 * height:
             return []
-        mid = (left[rows] + right[rows]) // 2
-        quarter = span[rows] // 4
-        shoulders = np.minimum(red[rows, mid - quarter], red[rows, mid + quarter])
-        valley = red[rows[:, None], mid[:, None] + np.arange(-3, 4)].min(axis=1)
-        if np.count_nonzero(shoulders - valley > 24) < len(rows) / 3:
-            return []
-        center = unproject_uv_to_plane(
-            x0 + mid.mean(), y0 + rows.mean(), PARCEL_Z_MID, width, height
-        )
-        if center is None:
-            return []
-        # Horizontal image scale at the measured depth. Both halves remain
-        # obstacles to a grasp until they are independently seen clear.
-        depth = (center - CAM_EYE) @ CAM_FWD
-        radius = (
-            np.median(span[rows])
-            * depth
-            * np.tan(np.deg2rad(CAM_VFOV_DEG / 2))
-            / (2 * height)
-        )
-        detections = []
-        for side in (-1, 1):
-            edge = left[rows] if side < 0 else right[rows]
-            xmin, xmax = (edge, mid) if side < 0 else (mid, edge)
-            detections.append(
+        # Normalize each row to its observed edges. The camera sees slanted
+        # sides off axis. A printed stroke seldom runs the length of a body.
+        cols = left[rows, None] + np.linspace(0, 1, size) * (span[rows, None] - 1)
+        index = rows[:, None], np.rint(cols).astype(int)
+        profile = np.median(red[index], axis=0)
+        count = 3 if size > 0.135 * height else 2
+        edges = [0]
+        for k in range(1, count):
+            lo, hi = (round(size * (k + delta) / count) for delta in (-0.26, 0.26))
+            seam = lo + int(profile[lo:hi].argmin())
+            offset = round(0.40 * size / count)
+            if min(profile[seam - offset], profile[seam + offset]) - profile[seam] < 24:
+                return []
+            edges.append(seam)
+        edges.append(size)
+        bodies = []
+        for a, b in zip(edges, edges[1:]):
+            if not 0.038 * height <= b - a <= 0.088 * height:
+                return []
+            material = warm[index][:, a:b]
+            if material.sum() < 80:
+                return []
+            tube = chroma[index][:, a:b][material].mean() > 58
+            xs = cols[:, a:b]
+            center = unproject_uv_to_plane(
+                x0 + xs.mean(), y0 + rows.mean(), PARCEL_Z_MID, width, height
+            )
+            if center is None:
+                return []
+            bodies.append(
                 BeltDetection(
-                    xy=np.array([BELT_X_CENTER, center[1] + side * radius]),
-                    area=int(mask.sum() // 2),
-                    shape_hint="tube",
+                    xy=np.array([BELT_X_CENTER, center[1]]),
+                    area=int(material.sum()),
+                    shape_hint="tube" if tube else "carton",
                     has_top_label=False,
                     bbox=(
-                        int(x0 + xmin.min()),
+                        int(x0 + xs.min()),
                         int(y0),
-                        int(x0 + xmax.max() + 1),
+                        int(x0 + xs.max() + 1),
                         int(y0 + len(mask)),
                     ),
                 )
             )
-        return detections
+        return bodies
 
     def detect_belt(self, main_rgb: np.ndarray) -> list[BeltDetection]:
         """Detect beige/cardboard parcels on conveyor belt in main_rgb."""
@@ -410,8 +468,8 @@ class BeltPerception:
         # Explicitly exclude dark gray belt, metallic rail gray, and saturated red Jell-O distractor.
         warm = (r > 135) & (g > 105) & (r - b > 18) & (r - g < 58) & (b > 50)
         white = (r > 205) & (g > 205) & (b > 205) & (np.abs(r - b) < 25)
-        fg = belt_mask & (warm | white)
-        fg = binary_dilation(fg, iterations=2)
+        raw = belt_mask & (warm | white)
+        fg = binary_dilation(raw, iterations=2)
         fg = binary_fill_holes(fg)
 
         lbl, _ = label(fg)
@@ -441,15 +499,16 @@ class BeltPerception:
             # wider than the open fingers cannot be safely grasped at its centroid.
             tube = shape_hint == "tube"
             if np.median(mask.sum(axis=1)) > (0.075 if tube else 0.095) * h:
-                pair = (
-                    self._split_tubes(
-                        mask, r[sl], sl[1].start, rows.start + sl[0].start, w, h
-                    )
-                    if tube
-                    else []
+                bounds = sl[1].start, rows.start + sl[0].start, w, h
+                bodies = self._split_bodies(
+                    mask, raw[sl] & mask, r[sl] - b[sl], body, *bounds
                 )
-                if pair:
-                    dets.extend(pair)
+                if not bodies:
+                    bodies = self._split_contact(
+                        mask, r[sl], r[sl] - b[sl], body, *bounds
+                    )
+                if bodies:
+                    dets.extend(bodies)
                 else:
                     # A merged silhouette still occupies space even when it
                     # provides no reliable grasp centers or label ownership.
@@ -544,14 +603,15 @@ class BeltPerception:
             and overlap >= 0.7 * max(a[3] - a[2], b[3] - b[2])
         ):
             return None
-        # Never include the other body's ink, even if its correlation is higher.
+        # One pixel of seam context lets a glyph at the edge pass the
+        # enclosed-component test. A component touching the boundary is rejected.
         split = (a[1] + b[0]) // 2
         return (
             self.ocr.find_digit_in_roi(
-                wrist_rgb, a[2], a[3], a[0] - 2, split, curved=True
+                wrist_rgb, a[2], a[3], a[0] - 2, split + 1, curved=True, seam=True
             ),
             self.ocr.find_digit_in_roi(
-                wrist_rgb, b[2], b[3], split, b[1] + 2, curved=True
+                wrist_rgb, b[2], b[3], split - 1, b[1] + 2, curved=True, seam=True
             ),
         )
 
@@ -572,6 +632,11 @@ class BeltPerception:
             # A bright threshold can join a curved glyph to the body shadow.
             reading = self.ocr.find_digit_in_roi(wrist_rgb, *box, curved=True)
         return reading
+
+    def belt_recent(self, now: float, max_age: float) -> bool:
+        return (
+            self._last_image_t is not None and 0 <= now - self._last_image_t <= max_age
+        )
 
     def propagate(self, now: float) -> None:
         """Advance each tracked parcel by its own estimated velocity (handles rolling tubes!)."""
@@ -652,7 +717,7 @@ class BeltPerception:
             # Grazing-angle OCR never establishes identity. Keep raw measurements
             # separate from arm-time predictions, especially for rolling tubes.
             tr.history.append((now, y))
-            tr.history = [(t, pos) for t, pos in tr.history[-20:] if now - t <= 1.0]
+            tr.history = [(t, pos) for t, pos in tr.history if now - t <= 1.0]
             if len(tr.history) >= 4 and now - tr.history[0][0] >= 0.25:
                 ts, ys = np.asarray(tr.history).T
                 ts = ts - ts.mean()
@@ -667,7 +732,10 @@ class BeltPerception:
             obscured = exclude_y is not None and abs(tr.y - exclude_y) <= 0.14
             if tr.track_id not in used and not obscured:
                 tr.missed_frames += 1
-            if tr.missed_frames < 5 and (tr.missed_frames < 2 or tr.age(now) < 0.65):
+            # Miss counts are diagnostic. Preserve a released parcel's verdict
+            # across the finger occlusion, still requiring a tight spatial match.
+            ttl = 1.5 if tr.status in ("inspected_skip", "unread") else 0.50
+            if not tr.missed_frames or tr.age(now) < ttl:
                 kept.append(tr)
         self.tracks = kept
         return self.tracks
