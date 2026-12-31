@@ -1,0 +1,32 @@
+# Why this Improver changes course
+
+The archive contains four jobs, twelve generations and 122 episodes. Three jobs were promoted. Two of those subsequently lost a completion on replay, and one also lost a valid run. No attempt recorded a repeat. This is enough to identify risks and design checks. It cannot establish which policy edit caused an improvement or how much the new procedure will save.
+
+## From observations to physical tests
+
+Each diagnosis separates observed evidence, a possible mechanism, an intervention and a check that could contradict it. It uses the latest batch with Dev rows, preserves submission failures separately and falls back to parent or probe evidence. The prompt supplies context for the brief. The physical evidence comes from Dev. Phase names and metric labels are interpreted through general motion concepts, with no lookup by instruction, object identity or run identity.
+
+| Archive observation | Causal hypothesis | Intervention and discriminating check |
+| --- | --- | --- |
+| All three acquisition baselines sampled a fixed pose and unchanged commands. One retained a condition throughout. | A passive initial condition can make an inactive controller appear to have made progress. | Establish a reachable approach and bound the entry wait. Check for departure and physical engagement. A fixed pose despite persistent command differences calls for a separate check of frames and reachability. |
+| An active attempt changed phases throughout a common time window without meeting any recorded condition. A later batch included a stationary tail alongside runs with real intermediate progress. | Advancing on elapsed time can hide failed prerequisites. Waiting indefinitely for a missed event can consume the remaining window. | Confirm the earliest handoff from observations. Budget backwards, cap retries and shorten free travel. A stationary tail after successful release can be deliberate, so check whether the final state is settling. |
+| Two disturbance failures ended around ten seconds while a completion took over thirty. Conditions previously preserved were lost. | Early contact may transmit lateral force or sweep across protected geometry. | Keep the successful approach where possible. Check clearance for tool and payload, align before contact and compare protected poses during withdrawal. |
+| Some incomplete runs recorded more misses and fewer pickups than completions. Elsewhere, release was confirmed repeatedly but the last condition and sustained stability were absent. | Similar terminal failures can originate on opposite sides of engagement. A bad intercept and an escape after release need different edits. | Compare relative motion at capture in the former case. In the latter, preserve the reliable prefix and inspect the outgoing trajectory, support and drift after separation. |
+
+Six samples per trace leave events unobserved. A recorded phase describes intent. It cannot establish contact, and a final timestamp need not be a deadline. The analysis compares conditions by shared keys without assuming their order. Matched runs reveal gained and lost conditions, including regressions hidden by aggregate improvement. A flat result prompts a different test of the same prerequisite. A missing submission keeps the prior physical evidence in view.
+
+## Cost and replay decisions
+
+The two longer searches used about 83% of the 49 million recorded tokens. The rollback alone used about 25 million tokens across four generations, including a policy check failure and a generation failure with no Dev rows. Cost is aggregated by job, so the archive cannot price an individual failure. The working hypothesis is that broad rewrites increase both implementation risk and the amount of behavior that must be debugged again. Briefs prioritize a small number of tests, protect working phases and narrow the edit near the budget limit.
+
+The starting implementation advanced every trial immediately and requested no repeats. In the archive, a single completion with early failures preceded a clean batch. Another search improved after several partial batches and a regression. The candidate therefore defers isolated gains while there is room to keep searching. It leaves partial candidates available for fallback. Explicitly unusable runs are rejected. Fallback prefers valid coverage, then completions, then mean progress, preserving input order on ties. That conservative ordering can pass over a higher mean with an unusable run.
+
+An improving sweep can advance immediately. Two completions can also advance if the completion count improves. With little budget left, an improving batch with a completion can advance. The planner reserves up to three episodes for downstream work before spending on repeats, a heuristic based on the observed batch size. It requests at most two repeats for a sweep and one otherwise, restricted to successful Dev runs. It prioritizes stationary tails or tracking concerns, then duration, phase changes and peak command differences. These are weak proxies for exposure to timing or contact error. The narrowest margin may occur in a short run. A repeat can disqualify a lucky candidate, but also a useful stochastic one.
+
+Actual repeat deterioration takes priority in the next diagnosis. Suggested tests include resetting transient state, deterministic tie breaking, hysteresis and checking whether a small delay skips a transition. Cross-run variation alone does not establish replay instability.
+
+## Transfer and checks
+
+Retrieval combines instruction overlap with general mechanics, discounts redundant advice and gives relevant failure lessons a chance alongside skills. It returns original objects. New lessons use controlled text and retain a physical check. A promotion can preserve an earlier warning, and a rollback can preserve a submission lesson. No policy source or raw trace is copied into a lesson.
+
+Local checks covered the starting state and every history prefix for each job, missing fields, a repeat disagreement assembled from archived rows, invalidity, memory reuse, ordering and episode budgets. Across the sixteen prefixes, the largest tested diagnosis was 3,262 JSON bytes and the longest tested brief was 2,592 characters. These are interface and decision checks. Establishing improved reliability or lower cost requires fresh matched runs comparing retained completions, invalid runs, episodes, tokens and wall time under equal budgets.
