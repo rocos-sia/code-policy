@@ -1,0 +1,40 @@
+# Improver design and evidence
+
+The main hypothesis is that the previous improver spent too much of the search confirming familiar behavior and too little changing fragile decisions. The candidate keeps the original skill library available, diagnoses the earliest unsupported physical transition, and gives the writer a concrete change to make after an external retry. The archive supports testing this approach. It cannot establish its effect on future promotions.
+
+## What the history suggests
+
+| Observation | Plausible cause and design response |
+| --- | --- |
+| Across four paired jobs the baseline promoted three policies and retained seven completions. The alternative promoted one and retained none. It selected zero original cards in all sixteen generations, even where six or more were available. | A short instruction can share very few words with a useful technique. Filtering out the library can deprive the writer of a working contact or tracking strategy. Rank cards by uncommon shared words and physical concepts, with stable ties and no minimum similarity. Give original cards first access to the budget. |
+| All twenty-one repeat episodes passed in that alternative. Its ten fully complete Dev batches yielded only one completion in twenty external episodes. The baseline's five fully complete batches yielded six in ten. | A repeat can expose local instability but adds little coverage of new geometry or motion rates. Avoid routine repeat charges on clean batches. Treat a repeat failure as evidence to inspect entry state, threshold crossings, and recovery. |
+| Four retries in the weaker arm changed zero lines. Some subsequent outcomes changed despite the identical source. | Preservation advice may discourage exploration once Dev is saturated. Sampling variation can also make an unchanged submission look better. On an external retry, explicitly require changed executable behavior, name a different intervention as generations advance, and ask which plausible perturbation would produce a different action. |
+| Two of three older promotions lost a completion on replay. Only one of those also lost a usable run. | Check execution failures separately from physical instability. Marginal contact, small changes in delay, and stale estimates can alter a transition even when every run executes. Compare matched runs and look for lost physical conditions as well as lost completions. |
+
+The paired comparison bundles changes to retrieval, writing and verification. It does not identify the separate contribution of each. Repeated observations of the same policy are correlated. A line count measures edit size and says little about the quality of the change.
+
+The optional feedback contains baseline results only. Both the first-round entry and the difference are null. In one baseline history a further edit after perfect Dev improved the external result. In the other, a policy with no complete Dev runs still earned promotion after improving partial progress. These observations motivate explicit retry edits and keeping partial trials eligible for fallback. There is no measured first-round failure to attribute or claim to have fixed.
+
+## How the evidence changes the brief
+
+- **Stationary tool.** Little change in tool pose, state and command across samples suggests a passive entry guard. Start a reachable interaction and bound observation waits. A changing command with little travel instead calls for checking frames, reachability, clearance and saturation.
+- **Movement without confirmed effects.** One batch traversed several named phases while all seven shared conditions remained unmet until the deadline. A scripted sequence may have advanced after a failed interaction. Confirm the earliest physical effect from fresh observations, recover at that handoff, and reserve time for the final operation. A rejected generation with no runs calls for an execution repair while retaining the earlier physical evidence.
+- **Early disturbance.** In a mixed batch the failures ended around ten sampled seconds during contact, while the completion ran for about thirty-four. Previously met conditions were lost. Compare swept clearance, finger extent and lateral loading near first contact. Increasing the total time allowance would leave that failure mechanism untouched.
+- **Late miss.** Confirmed release and flight followed by a miss point to incoming velocity, contact normal and finite object extent. Adjust the upstream contact geometry. If contact recurs after release, clear the swept volume before commitment. An earlier loss during transport in the same batch also warrants a retention check.
+- **Incomplete coverage.** In the detailed repeat history, incomplete runs had confirmed acquisition and higher angular speeds than the successful run. The later fully complete batch covered lower speeds than those earlier failures. Update relative pose through transfer, check faster arrivals and budget time for departure. Speed may covary with other changes, so this pattern motivates a sensitivity test.
+
+The code compares common binary conditions without inferring their order from names. It pairs runs only by matching Dev inputs. Sampled phases, time spans and tool displacements are clues. A different tool position at a corresponding phase sample can reflect different sample times. The diagnosis separates observations, hypotheses, edits and checks. It uses a limited physical vocabulary and never copies raw log labels or policy source into advice.
+
+## Cost, selection and learning
+
+The older histories used 122 episodes and about 49 million generation tokens. One rollback consumed about 25 million of those tokens in only 23 episodes, with two attempts producing no physical rows. Episode count alone misses the expense of unsuccessful generation. The brief prioritizes a single repair with a secondary check, distinguishes execution failures from physical misses, and narrows the work as the budget runs out.
+
+Immediate checks favor complete, usable evidence and promising partial improvements. A single completion with mean progress below half scale is deferred. Explicitly unusable runs are disqualified. When a mixed batch has a completed run showing recovery or an adverse event, the planner can repeat that run once if enough episodes remain for an external pair and another Dev batch. A lower repeat can eliminate a useful policy, so this is deliberately selective. Ranking favors full execution coverage, then completions and mean progress, preserving input order on ties.
+
+The displacement thresholds assume the scale of the archived tool samples. The speed comparison requires separated ranges with a margin. These thresholds and the budget cutoffs are heuristics. A narrow repeat policy can miss rare execution faults. Original cards can fill a small memory budget entirely. With spare room, up to two relevant lessons can supplement them. Promotion and rollback both produce conditional advice from observed risks. Repeated lessons are deduplicated, and an already mastered outcome carries existing advice forward.
+
+## Offline checks
+
+I exercised all six methods using the four older histories and the detailed repeat history, including nineteen history prefixes. I checked deterministic JSON, size limits, unchanged inputs, card retention, full ranking permutations, budget bounds, missing evidence, degraded repeats and the retry bit with identical diagnosis and memory. The longest observed diagnosis used 2,212 serialized bytes and the longest brief used 2,381 characters. With twelve episodes available per planning call, the fourteen recorded attempts produced six immediate checks and one repeat request, with no repeats on the four fully complete batches.
+
+These are decisions on existing rows. No new policy was generated or executed. The paired aggregate histories lack the detailed rows needed to replay their exact decisions. The checks establish API behavior and evidence sensitivity. They do not measure a gain in generalization, replay reliability or end-to-end cost.
