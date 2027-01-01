@@ -3,6 +3,9 @@
 > **Environment-Grounded Recursive Self-Improvement for Robotic Manipulation**  
 > 面向单臂 Franka Panda 的**实景驱动具身递归自进化操作框架** —— 融合 **Real2Sim（MuJoCo + RealSense D435）**、**C++17 亚毫秒逆解（`pin_ik`）**、**不可变安全内核（`ultra-lavira-code`）**、**受限 Code Policy 沙盒**、**双后端 GPT 大脑（OpenAI 兼容 API + 本地 `codex exec` CLI）** 与 **失败重放防退化技能库**。
 
+> **最新研究进展（Official RUABench Isaac Sim 5.1.0, Real-Time 1×, 冻结开发者零干预）**：  
+> 系统已连续跑通 **V14**（单任务自主习得 `K0→K1`）、**V14.1**（多任务无人值守继承与回滚 `K1→K4`，144 回合）与 **V15**（`U0` vs `U1` 293 回合配对 Meta-RSI 实验，`U0` 自主扩展至 **`K7` 共 12 项原子技能**且在 4 个未见任务上达到 `58.33%` 密封成功率与 `0` 旧技能退化，同时对开环 `U1` 的负增益完成了精确因果取证）。详见完整演进总账与 `K7` 技能台账：[docs/RSI_PROGRESS_AND_K7_LEDGER.md](docs/RSI_PROGRESS_AND_K7_LEDGER.md) · [V14 报告](docs/RSI_V14_AUTONOMOUS_ACQUISITION_REPORT.md) · [V14.1 报告](docs/RSI_V14_1_CONTINUOUS_ITERATION_REPORT.md) · [V15 报告](docs/RSI_V15_META_RSI_REPORT.md)。
+
 ---
 
 ## 目录
