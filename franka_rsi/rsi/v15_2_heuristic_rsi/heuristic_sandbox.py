@@ -2,13 +2,21 @@
 
 import ast
 import json
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 from ..v14_autonomous_acquisition.registry import canonical, digest
-from .heuristic_api import IMPORTS, METHODS, unsafe, validate_input, validate_output
+from .heuristic_api import IMPORTS, METHODS, validate_input, validate_output
+
+SOURCE_FORBIDDEN = re.compile(
+    r"ruabench|isaaclab|omni|pxr|sk-[\w-]{6,}|AKIA[A-Z0-9]{16}|BEGIN [A-Z ]+ KEY"
+    r"|/(?:etc|home|tmp|var|usr|opt|root)/|[a-zA-Z]:\\"
+    r"|(?<![a-z0-9])(?:[a-z][a-z0-9]*[-_])+(?:[a-z]?\d{2,})(?![a-z0-9])",
+    re.I,
+)
 
 BLOCKED = set(
     """open exec eval compile input breakpoint globals locals vars dir help
@@ -62,8 +70,7 @@ def validate_source(source):
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and node.value != "dev_scores"
-            and unsafe(node.value)
+            and SOURCE_FORBIDDEN.search(node.value)
         ):
             raise ValueError("Forbidden literal")
         if (
