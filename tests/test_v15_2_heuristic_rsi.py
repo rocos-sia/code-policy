@@ -823,3 +823,83 @@ def test_null_score_invalid_episode_does_not_crash(frozen, locked, offline, tmp_
     assert job["dev_history"][0]["dev_scores"] == {}
     assert state["steps"]["jobs/0/gen_1/dev_5"]["score"] == 0
     assert state["steps"]["jobs/0/gen_1/dev_5"]["valid"] is False
+
+
+def test_antigravity_bridge_and_transcript_firewall(monkeypatch, tmp_path):
+    from franka_rsi.rsi.v15_2_heuristic_rsi import ag_bridge
+    import threading
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    tpath = tmp_path / "transcript.jsonl"
+    tpath.write_text(
+        json.dumps(
+            {
+                "model": "gemini-4-carbon-medium",
+                "input_tokens": 1000,
+                "cache_read_tokens": 500,
+                "output_tokens": 200,
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": str(ws / "API_REFERENCE.md")}},
+                    {"name": "write_file", "args": {"Path": str(ws / "candidate_skill.py")}},
+                    {"name": "run_command", "args": {"CommandLine": f"python3 -m py_compile {ws}/candidate_skill.py"}},
+                    {"name": "finish", "args": {}},
+                ],
+            }
+        )
+        + "\n"
+    )
+    audit = ag_bridge.audit_agent_transcript(tpath, ws)
+    assert audit["ok"] and audit["total_tokens"] == 1700 and audit["tool_calls"] == 4
+
+    for bad_call in [
+        {"name": "search_web", "args": {"query": "ruabench"}},
+        {"name": "read_file", "args": {"Path": "/home/rocos/sia/code-policy/README.md"}},
+        {"name": "read_file", "args": {"Path": "../outside.py"}},
+        {"name": "run_command", "args": {"CommandLine": f"cat /home/rocos/x {ws}"}},
+        {"name": "run_command", "args": {"CommandLine": "python3 -c 'print(1)'"}},
+    ]:
+        bad_t = tmp_path / "bad_transcript.jsonl"
+        bad_t.write_text(json.dumps({"tool_calls": [bad_call]}) + "\n")
+        with pytest.raises(ValueError, match="Transcript firewall"):
+            ag_bridge.audit_agent_transcript(bad_t, ws)
+
+    ipc = tmp_path / "ipc"
+
+    def responder():
+        req_dir = ipc / "requests"
+        resp_dir = ipc / "responses"
+        for _ in range(40):
+            if req_dir.exists():
+                files = list(req_dir.glob("*.json"))
+                if files:
+                    req = json.loads(files[0].read_bytes())
+                    (Path(req["ws"]) / req["outputs"][0]).write_text(CODE)
+                    registry.write_json(
+                        resp_dir / files[0].name,
+                        dict(
+                            conversation_id="cid-123",
+                            input_tokens=1200,
+                            cache_read_tokens=300,
+                            output_tokens=100,
+                            total_tokens=1600,
+                            audit=audit,
+                            error=None,
+                        ),
+                    )
+                    return
+            threading.Event().wait(0.05)
+
+    t = threading.Thread(target=responder, daemon=True)
+    t.start()
+    monkeypatch.setenv(ag_bridge.IPC_ENV, str(ipc))
+    out, err, error = ag_bridge.invoke_via_ipc(
+        ipc_dir=ipc,
+        kind="policy",
+        ws=ws,
+        request="write policy",
+        outputs=("candidate_skill.py",),
+        timeout_s=5.0,
+    )
+    t.join(timeout=2)
+    assert error is None and brain.v14._tokens(out) == 1600

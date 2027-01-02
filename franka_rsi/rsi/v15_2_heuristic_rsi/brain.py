@@ -10,9 +10,15 @@ from pathlib import Path
 from ..v14_1_continuous_rsi import brain as previous
 from ..v14_autonomous_acquisition.registry import canonical, digest, write_json
 from ..v15_meta_rsi.snapshot import EXCLUDED
+from .ag_bridge import IPC_ENV, invoke_via_ipc
 from .heuristic_api import unsafe, validate_archive, validate_output
 
 MODEL_CONFIG = {"model": "gpt-6.3-astra", "model_reasoning_effort": "high"}
+WORKFLOW_BACKEND = {
+    "backend": "antigravity_workflow",
+    "model": "antigravity-inherit",
+    "isolation": "transcript_audited_ephemeral_ws",
+}
 BrainError = previous.BrainError
 BrainResult = previous.BrainResult
 v14 = previous.v14
@@ -111,7 +117,22 @@ def _prepare(
 
 
 class CodexBrain(previous.CodexBrain):
-    """Inherit the frozen standard-tier bwrap launcher."""
+    """Dispatch via Antigravity isolated workflow IPC when active, else bwrap Codex."""
+
+    def _invoke(self, ws, request, generation, timeout_s):
+        import os
+
+        ipc_dir = os.environ.get(IPC_ENV)
+        if ipc_dir:
+            return invoke_via_ipc(
+                ipc_dir=Path(ipc_dir),
+                kind="policy",
+                ws=ws,
+                request=request,
+                outputs=("candidate_skill.py",),
+                timeout_s=timeout_s,
+            )
+        return super()._invoke(ws, request, generation, timeout_s)
 
     def generate(
         self,

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from ..v14_autonomous_acquisition.registry import canonical, digest, write_json
+from .ag_bridge import IPC_ENV, invoke_via_ipc
 from .brain import MODEL_CONFIG, v14
 from .freeze import (
     MAX_META_CANDIDATES,
@@ -35,6 +36,35 @@ OUTPUTS = ("candidate_heuristic.py", "meta_rationale.md")
 
 class MetaBrain:
     def generate(self, ws, attempt, out_dir=None):
+        ipc_dir = os.environ.get(IPC_ENV)
+        if ipc_dir:
+            started = time.monotonic()
+            out, err, error = invoke_via_ipc(
+                ipc_dir=Path(ipc_dir),
+                kind="meta",
+                ws=ws,
+                request=REQUEST,
+                outputs=OUTPUTS,
+                timeout_s=1200,
+            )
+            wall_s = time.monotonic() - started
+            if out_dir is not None:
+                Path(out_dir).mkdir(parents=True, exist_ok=True)
+                (Path(out_dir) / "stdout.jsonl").write_bytes(out)
+                (Path(out_dir) / "stderr.log").write_bytes(err)
+                write_json(
+                    Path(out_dir) / "meta_brain.json",
+                    dict(
+                        attempt=attempt,
+                        tokens=v14._tokens(out),
+                        wall_s=wall_s,
+                        returncode=0 if not error else 1,
+                        error=error,
+                    ),
+                )
+            if error:
+                raise RuntimeError(f"Isolated meta generation failed ({error})")
+            return
         executable = shutil.which("codex")
         if not executable:
             raise FileNotFoundError("codex")

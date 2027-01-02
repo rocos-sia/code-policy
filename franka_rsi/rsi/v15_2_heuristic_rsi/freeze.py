@@ -9,7 +9,7 @@ from ..v14_autonomous_acquisition.registry import ROOT, canonical, digest, write
 from ..v15_1_closed_loop_meta_rsi import freeze as v15_1
 from ..v15_1_closed_loop_meta_rsi.snapshot import K7, K7_SHA, require_k7
 from ..v15_meta_rsi import freeze as v15
-from .brain import MODEL_CONFIG
+from .brain import MODEL_CONFIG, WORKFLOW_BACKEND
 from .meta_archive import ARCHIVE, archive_digest, export_archive
 
 ENGINE = Path(__file__).resolve().parent
@@ -37,6 +37,7 @@ def _inputs(snapshot, archive):
     }:
         raise ValueError("Unexpected model")
     frozen.update(
+        workflow_backend=WORKFLOW_BACKEND,
         budget=BLIND_BUDGET,
         max_meta_candidates=MAX_META_CANDIDATES,
         max_novelty_retries=1,
