@@ -795,3 +795,31 @@ def test_refine_workspace_and_input_boundaries(frozen, tmp_path):
                 source=CODE, summary=dict(summary, val_reason="canary")
             ),
         )
+
+
+def test_null_score_invalid_episode_does_not_crash(frozen, locked, offline, tmp_path):
+    class OverrunRunner(local_runner.InMemoryRunner):
+        def run(self, **kwargs):
+            result = super().run(**kwargs)
+            if "/gen_1/dev_5/" in str(kwargs["output_dir"]):
+                result.update(
+                    valid=False,
+                    complete=False,
+                    status="invalid",
+                    score=None,
+                    reason="policy or simulator process failed",
+                )
+            return result
+
+    runner = OverrunRunner(prompts=PROMPTS)
+    writer = brain.MockBrain([CODE, CODE.replace("MOCK", "RECOVERED")])
+    arm = HeuristicArmRunner(
+        frozen, tmp_path, h1_manifest=locked, runner=runner, brain=writer, **MODES
+    )
+    state = arm.run_one_task(TASKS[0])
+    job = state["completed_jobs"][0]
+    assert job["outcome"] == "val_promoted" and job["generation"] == 2
+    assert job["dev_history"][0]["sandbox_passed"] is False
+    assert job["dev_history"][0]["dev_scores"] == {}
+    assert state["steps"]["jobs/0/gen_1/dev_5"]["score"] == 0
+    assert state["steps"]["jobs/0/gen_1/dev_5"]["valid"] is False

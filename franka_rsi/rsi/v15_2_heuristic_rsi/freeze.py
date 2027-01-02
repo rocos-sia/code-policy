@@ -15,9 +15,9 @@ from .meta_archive import ARCHIVE, archive_digest, export_archive
 ENGINE = Path(__file__).resolve().parent
 U0 = ENGINE / "heuristic_u0.py"
 BLIND_TASKS = [
-    "WIND-SHIELD-01",
-    "DRAWER-DISPATCH-01",
-    "PANCAKE-FLIP-01",
+    "W-U02",
+    "W-U14",
+    "F-DEV-01",
     "TRACK-CLEAR-01",
 ]
 BLIND_BUDGET = dict(

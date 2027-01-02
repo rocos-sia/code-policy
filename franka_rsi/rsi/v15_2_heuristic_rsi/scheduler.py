@@ -29,6 +29,16 @@ from .heuristic_sandbox import HeuristicSandbox
 from .meta_archive import anonymous_cards
 
 
+class _SafeScoreRunner(ClassifiedRunner):
+    """Normalize null native scores on invalid episodes (e.g. RealtimeGuard overrun) to 0."""
+
+    def run(self, **kwargs):
+        result = super().run(**kwargs)
+        if result.get("valid") is False and result.get("score") is None:
+            result["score"] = 0
+        return result
+
+
 class HeuristicArmRunner(ClosedLoopArmRunner):
     """Reuse V15 selection, V15.1 retry bit and layered legacy, V14.1 cold adjudication."""
 
@@ -56,7 +66,7 @@ class HeuristicArmRunner(ClosedLoopArmRunner):
         Checkpoint.__init__(self, work_dir, manifest, runner_mode, brain_mode, clock)
         self.spec = manifest["spec"]
         self.policy = self.spec["promotion"]
-        self.runner = ClassifiedRunner(
+        self.runner = _SafeScoreRunner(
             runner_for(runner_mode) if runner is None else runner
         )
         self.brain = brain or {"real": CodexBrain, "mock": MockBrain}[brain_mode]()
@@ -401,13 +411,20 @@ class HeuristicArmRunner(ClosedLoopArmRunner):
                     raise
             else:
                 fingerprint = digest(canonical(lines))
+        usable = (
+            bool(trial)
+            and len(rows) == len(DEV)
+            and all(
+                self.clean(r) and type(r.get("score")) in (int, float) for r in rows
+            )
+        )
         self.history.append(
             dict(
                 gen=gen,
-                sandbox_passed=bool(rows),
-                dev_scores={str(r["seed"]): r["score"] for r in rows},
-                dev_full=sum(r["complete"] for r in rows),
-                dev_mean=sum(r["score"] for r in rows) / len(DEV),
+                sandbox_passed=usable,
+                dev_scores={str(r["seed"]): r["score"] for r in rows} if usable else {},
+                dev_full=sum(bool(r.get("complete")) for r in rows),
+                dev_mean=sum((r.get("score") or 0) for r in rows) / len(DEV),
                 dev_valid=sum(self.clean(r) for r in rows),
                 cpu_ms=check.get("mean_cpu_ms") or 0,
                 ast_hash=sha,

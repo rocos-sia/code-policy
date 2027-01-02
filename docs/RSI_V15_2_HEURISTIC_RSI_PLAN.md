@@ -25,10 +25,11 @@
    - Both `arm_u0` and `arm_h1` start from [`skill_library/v15_k7_snapshot/`](../skill_library/v15_k7_snapshot) (`K7_SHA = 42c3d84af08fa96ed05005c2659b4d22998828a78b16d8887c35c91bd1b7b804`, 12 atomic skills, zero `TRACK-PACK-01`).
 4. **Strictly Blind 4-Axis Official RUABench Suite $B'$**:
    - NEVER inspect, read, or probe the task implementations, YAMLs, or layouts of:
-     1. `WIND-SHIELD-01` (`precise_execution`)
-     2. `DRAWER-DISPATCH-01` (`target_selection`)
-     3. `PANCAKE-FLIP-01` (`reactive_control`)
+     1. `W-U02` (`precise_execution`)
+     2. `W-U14` (`target_selection`)
+     3. `F-DEV-01` (`reactive_control`)
      4. `TRACK-CLEAR-01` (`motion_prediction`)
+   *(Updated in `v15.2-frozen-engine-r3` to 4 100% untouched tasks after the aborted r2 partial run exposed `WIND-SHIELD-01` / `DRAWER-DISPATCH-01` / `PANCAKE-FLIP-01` before hitting a `score=None` `TypeError`.)*
 5. **Model & Service Tier Pinning (User Requirement)**:
    - `MODEL_CONFIG = {"model": "gpt-6.3-astra", "model_reasoning_effort": "high"}`
    - **Standard service tier ONLY** (NO `ultra`, NO `fast`/`priority`!).
@@ -105,5 +106,5 @@ First passing candidate is automatically locked as **`H1`** (`h1_manifest.json` 
 ## 4. Strictly Blind Paired Head-to-Head Evaluation on $B'$ (`U0` vs `H1`)
 
 - Start both `arm_u0` and `arm_h1` from immutable `K7` ([`skill_library/v15_k7_snapshot/`](../skill_library/v15_k7_snapshot)).
-- Run task-interleaved across all 4 unseen blind tasks (`WIND-SHIELD-01`, `DRAWER-DISPATCH-01`, `PANCAKE-FLIP-01`, `TRACK-CLEAR-01`), followed by one-shot cold-start read-only Sealed `[8, 9, 10]` + Full Live Legacy Regression (`W-U12`, `C-TR-01`, all `K7` `deployable` skills, and all newly promoted skills).
+- Run task-interleaved across all 4 unseen blind tasks (`W-U02`, `W-U14`, `F-DEV-01`, `TRACK-CLEAR-01`), followed by one-shot cold-start read-only Sealed `[8, 9, 10]` + Full Live Legacy Regression (`W-U12`, `C-TR-01`, all `K7` `deployable` skills, and all newly promoted skills).
 - Report exact **$R_{\text{heuristic}}(B') = \Delta(H_1, B') - \Delta(U_0, B')$** plus full structural telemetry (how many times DGM recovered a prior parent, how many EoH-S complements and ReEvo contrast diffs were used, how many ShinkaEvolve novelty rejections saved Isaac Sim episodes, and exact prompt-length audit proving zero prompt bloat!).
